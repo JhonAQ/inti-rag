@@ -13,11 +13,10 @@ from playwright.sync_api import Page, sync_playwright
 
 BASE_URL = os.environ.get("INTI_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 OUT_DIR = pathlib.Path(
-    os.environ.get(
-        "INTI_E2E_OUT",
-        r"c:\Users\Rafael\UNSA\VIII SEMESTRE\LAB-GPS\Proyecto\calidad-entrega-final\G09",
-    )
+    os.environ.get("INTI_E2E_OUT", str(pathlib.Path(__file__).parent / "output"))
 )
+BROWSER = os.environ.get("INTI_BROWSER", "chromium")
+TURN_DONE = ".turn .turn-actions"
 SCREEN_DIR = OUT_DIR / "screenshots"
 
 
@@ -26,6 +25,20 @@ def _shot(page: Page, filename: str) -> str:
     path = SCREEN_DIR / filename
     page.screenshot(path=str(path), full_page=False)
     return str(path)
+
+
+def _toast_contains(page: Page, text: str, timeout: int = 8000) -> None:
+    page.wait_for_function(
+        "(t) => document.getElementById('toast-region').textContent.includes(t)",
+        arg=text,
+        timeout=timeout,
+    )
+
+
+def _open_account_menu(page: Page) -> None:
+    if page.locator("#account-menu").is_hidden():
+        page.click("#btn-account")
+    page.locator("#account-menu").wait_for(state="visible", timeout=5000)
 
 
 def _clear_browser_session(page: Page) -> None:
@@ -124,17 +137,15 @@ def tc_05_student_rbac_rag_inspector_and_feedback(page: Page) -> Dict[str, Any]:
     )
     page.click("#btn-submit-query")
 
-    page.locator(".turn-card").first.wait_for(state="visible", timeout=10000)
-    page.locator("#inspector-body .statute-card").wait_for(state="visible", timeout=8000)
+    page.locator(TURN_DONE).first.wait_for(state="visible", timeout=15000)
+    page.locator(".turn .source-chip").first.click()
+    page.locator("#inspector-body .source-card").first.wait_for(state="visible", timeout=8000)
     inspector_txt = page.locator("#inspector-body").inner_text()
     assert "1969" in inspector_txt
 
     # Registrar feedback Util (HU-11)
-    page.locator(".btn-feedback[data-rating='useful']").first.click()
-    page.wait_for_function(
-        "() => document.getElementById('status-banner').textContent.includes('útil')",
-        timeout=6000,
-    )
+    page.locator(".turn-actions [aria-label='Respuesta útil']").first.click()
+    _toast_contains(page, "Gracias por su valoración")
     shot = _shot(page, "e2e_05_estudiante_rag_citas_feedback.png")
     return {
         "details": (
@@ -153,10 +164,11 @@ def tc_06_statute_filter_cpc_and_guardrail(page: Page) -> Dict[str, Any]:
     )
     page.click("#btn-submit-query")
     page.wait_for_function(
-        "() => document.querySelectorAll('.turn-card').length >= 2",
-        timeout=10000,
+        "(sel) => document.querySelectorAll(sel).length >= 2",
+        arg=TURN_DONE,
+        timeout=15000,
     )
-    second_turn = page.locator(".turn-card").nth(1).inner_text()
+    second_turn = page.locator(".turn").nth(1).inner_text()
     assert "424" in second_turn
 
     # Guardrail fuera de alcance
@@ -164,10 +176,12 @@ def tc_06_statute_filter_cpc_and_guardrail(page: Page) -> Dict[str, Any]:
     page.fill("#legal-query-input", "Cual es la receta tradicional de ceviche peruano?")
     page.click("#btn-submit-query")
     page.wait_for_function(
-        "() => document.querySelectorAll('.turn-card').length >= 3",
-        timeout=10000,
+        "() => document.querySelectorAll('.turn').length >= 3"
+        " && !document.querySelector('.answer.is-streaming')"
+        " && document.querySelectorAll('.turn')[2].querySelector('.answer').textContent.length > 0",
+        timeout=15000,
     )
-    third_turn = page.locator(".turn-card").nth(2).inner_text()
+    third_turn = page.locator(".turn").nth(2).inner_text()
     assert "insuficiente" in third_turn.lower() or "sin respaldo" in third_turn.lower()
     shot = _shot(page, "e2e_06_filtro_cpc_y_guardrail.png")
     return {
@@ -187,14 +201,13 @@ def tc_07_export_delete_and_logout(page: Page) -> Dict[str, Any]:
     assert download.suggested_filename.endswith(".md")
 
     # Eliminar expediente del sidebar y verificar banner
-    page.locator(".btn-delete-session").first.click()
-    page.wait_for_function(
-        "() => document.getElementById('status-banner').textContent.includes('eliminada')",
-        timeout=8000,
-    )
+    page.locator(".session-row .session-delete").first.click()
+    page.locator(".session-confirm .confirm-yes").first.click()
+    _toast_contains(page, "Consulta eliminada")
     shot = _shot(page, "e2e_07_exportacion_y_eliminacion.png")
 
     # Cierre de sesion
+    _open_account_menu(page)
     page.click("#btn-logout")
     page.wait_for_url("**/index.html", timeout=8000)
     return {
@@ -212,14 +225,15 @@ def tc_08_docent_role_report_dashboard(page: Page) -> Dict[str, Any]:
     page.click("#form-login .btn-submit")
     page.wait_for_url("**/dashboard.html", timeout=10000)
 
+    _open_account_menu(page)
     btn_reports = page.locator("#btn-open-reports")
     btn_reports.wait_for(state="visible", timeout=8000)
     btn_reports.click()
 
-    page.locator("#reports-panel").wait_for(state="visible", timeout=8000)
-    page.locator("#reports-grid .report-kpi-card").first.wait_for(state="visible", timeout=8000)
+    page.locator("#reports-dialog").wait_for(state="visible", timeout=8000)
+    page.locator("#reports-grid .kpi").first.wait_for(state="visible", timeout=8000)
     kpi_text = page.locator("#reports-grid").inner_text()
-    assert "Sesiones Totales" in kpi_text and "Satisfacción" in kpi_text
+    assert "Sesiones" in kpi_text and "Satisfacción" in kpi_text
     shot = _shot(page, "e2e_08_docente_reporte_consolidado.png")
     return {
         "details": (
@@ -266,7 +280,7 @@ def run_suite() -> int:
     suite_start = time.monotonic()
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel="chrome", headless=True)
+        browser = getattr(p, BROWSER).launch(headless=True)
         browser_ver = browser.version
         context = browser.new_context(
             viewport={"width": 1366, "height": 860},
@@ -316,7 +330,7 @@ def run_suite() -> int:
     summary = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "base_url": BASE_URL,
-        "browser": f"Google Chrome {browser_ver} (Playwright)",
+        "browser": f"{BROWSER} {browser_ver} (Playwright)",
         "total": len(results),
         "passed": passed,
         "failed": len(results) - passed,

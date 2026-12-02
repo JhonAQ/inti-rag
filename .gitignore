@@ -52,3 +52,4 @@ Thumbs.db
 
 # Data snapshots (large raw files)
 data/
+tests/e2e/output/
