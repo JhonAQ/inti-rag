@@ -32,13 +32,10 @@ source .venv/bin/activate
 ### Step 3: Install Project Dependencies
 ```bash
 pip install --upgrade pip
-pip install -r requirements.txt
+pip install -e ".[dev]"
 ```
 
-*For local testing, linting, and quality analysis:*
-```bash
-pip install pytest pytest-asyncio pytest-cov ruff mypy
-```
+*(Alternatively, install runtime-only dependencies via `pip install -r requirements.txt`.)*
 
 ---
 
@@ -56,35 +53,55 @@ pip install pytest pytest-asyncio pytest-cov ruff mypy
 
 ## 4. Launching the Development Server
 
-Start the FastAPI application via the Uvicorn ASGI server:
+### Standard Server (`.env` with Supabase / LLM APIs)
+Start the FastAPI application via Uvicorn:
 
 ```bash
-uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+### Reproducible Offline Mode (`LOCAL_TEST_MODE=true`)
+For QA, performance tests, and local demos without external API quotas:
+
+```powershell
+$env:LOCAL_TEST_MODE="true"
+$env:REPORT_CACHE_TTL_SECONDS="30"
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+```bash
+export LOCAL_TEST_MODE=true
+export REPORT_CACHE_TTL_SECONDS=30
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
 The application will be accessible at:
-- **Base API Endpoint:** `http://localhost:8000`
-- **Interactive Swagger Documentation:** `http://localhost:8000/docs`
-- **OpenAPI Schema (JSON):** `http://localhost:8000/openapi.json`
-- **Web Client UI:** `http://localhost:8000/static/index.html`
+- **Web Client UI (`/` redirects automatically):** `http://127.0.0.1:8000/static/index.html`
+- **Interactive Swagger Documentation:** `http://127.0.0.1:8000/docs`
+- **OpenAPI Schema (JSON):** `http://127.0.0.1:8000/openapi.json`
+
+**Seed Accounts (`LOCAL_TEST_MODE=true`):** `jariasq@unsa.edu.pe` (`student`) and `docente@unsa.edu.pe` (`docent`), password `Password123*`.
 
 ---
 
 ## 5. Running Automated Tests and Quality Linters
 
-### Automated Unit Testing
+### Full Suite & Coverage Gate (`>= 80%`)
 ```bash
-pytest tests/unit/ -v --cov=backend --cov-report=term-missing
+python -m pytest --cov=backend --cov=ingestion --cov-report=term-missing --cov-report=html
+```
+
+### End-to-End Browser Suite (Chrome / Playwright)
+With the server running in `LOCAL_TEST_MODE=true` on `http://127.0.0.1:8000`:
+```bash
+python tests/e2e/test_inti_e2e.py
 ```
 
 ### Code Formatting and Static Analysis
 ```bash
 # Static lint checks with Ruff
-ruff check backend/ ingestion/
+python -m ruff check backend/ ingestion/ tests/
 
 # Formatting check
 ruff format --check backend/ ingestion/
-
-# Static type checking with Mypy
-mypy backend/
 ```

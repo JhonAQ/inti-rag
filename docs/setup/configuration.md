@@ -92,6 +92,8 @@ RAG_TEMPERATURE=0.1
 | `RAG_RRF_K` | Integer | No | Reciprocal Rank Fusion constant ($k=60$) balancing dense and sparse rankings. |
 | `RAG_TOP_K` | Integer | Yes | Maximum statutory chunks injected into prompt context ($5$). |
 | `RAG_TEMPERATURE` | Float | Yes | LLM sampling temperature. Set to $0.1$ to enforce deterministic, grounded output. |
+| `LOCAL_TEST_MODE` | Boolean | No | Default `False`. Enables local deterministic seed corpus and in-memory session storage for reproducible QA/E2E runs without external API quotas. |
+| `REPORT_CACHE_TTL_SECONDS` | Integer | No | Default `30`. TTL in seconds for `/api/v1/reports/consolidated` cache (`0` disables caching). |
 
 ---
 

@@ -134,14 +134,31 @@ Para el **Sprint 1** (10 SP), las historias comprometidas se han atomizado en ta
 
 ## 7. Ejecución Local Reproducible y Control de Calidad
 
-### Requisitos y Arranque Local (`LOCAL_TEST_MODE`)
-Para ejecutar **Inti** localmente de forma determinística (sin depender de cuotas externas de Supabase u OpenRouter durante auditorías QA/JMeter/Selenium):
+### Arranque Local Determinístico (`LOCAL_TEST_MODE=true`)
+Para ejecutar **Inti** localmente sin depender de cuotas externas de Supabase u OpenRouter (ideal para pruebas funcionales, JMeter o demostración):
 
 ```powershell
+# PowerShell (Windows)
 pip install -e ".[dev]"
 $env:LOCAL_TEST_MODE="true"
 $env:REPORT_CACHE_TTL_SECONDS="30"
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+```bash
+# Bash (Linux / macOS / WSL)
+pip install -e ".[dev]"
+export LOCAL_TEST_MODE=true
+export REPORT_CACHE_TTL_SECONDS=30
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+- **Aplicación web (`/` redirige automáticamente):** `http://127.0.0.1:8000/static/index.html`
+- **Documentación Swagger / OpenAPI:** `http://127.0.0.1:8000/docs`
+
+### Arranque con Credenciales Reales (`.env`)
+```bash
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ### Cuentas de Prueba Pre-sembradas (`backend/services/auth_service.py`)
@@ -150,8 +167,11 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 * **Docente Supervisor (`docent` — acceso autorizado a `/api/v1/reports/consolidated`):**
   * Correo: `docente@unsa.edu.pe` | Contraseña: `Password123*`
 
-### Comandos de Verificación (`Ruff` + `Pytest` + Cobertura)
+### Comandos de Verificación (`Ruff`, `Pytest` y E2E Chrome)
 ```powershell
 python -m ruff check backend/ ingestion/ tests/
 python -m pytest --cov=backend --cov=ingestion --cov-report=term-missing --cov-report=html
+
+# Con el servidor corriendo en http://127.0.0.1:8000 y LOCAL_TEST_MODE=true:
+python tests/e2e/test_inti_e2e.py
 ```

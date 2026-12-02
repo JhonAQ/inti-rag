@@ -86,3 +86,54 @@ flowchart LR
     Backend <-->|SQL / Vector Search| Persistence
     Backend <-->|Inference / Embeddings| AI
 ```
+
+---
+
+## 5. Quick Start: Local Execution & Quality Verification
+
+### Reproducible Local Run (No external Supabase / OpenRouter quotas)
+
+```powershell
+# PowerShell (Windows)
+pip install -e ".[dev]"
+$env:LOCAL_TEST_MODE="true"
+$env:REPORT_CACHE_TTL_SECONDS="30"
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+```bash
+# Bash (Linux / macOS / WSL)
+pip install -e ".[dev]"
+export LOCAL_TEST_MODE=true
+export REPORT_CACHE_TTL_SECONDS=30
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+Once started, open:
+- **Web Application (`/` redirects here):** `http://127.0.0.1:8000/static/index.html`
+- **Swagger / OpenAPI Docs:** `http://127.0.0.1:8000/docs`
+- **Health Check:** `http://127.0.0.1:8000/api/v1/health`
+
+**Seed Test Accounts (`LOCAL_TEST_MODE=true`):**
+- **Student (`student`):** `jariasq@unsa.edu.pe` / `Password123*`
+- **Docent (`docent`, access to `/api/v1/reports/consolidated`):** `docente@unsa.edu.pe` / `Password123*`
+
+### Cloud / `.env` Run (Supabase + OpenRouter)
+With valid credentials configured in `.env` (see [`setup/configuration.md`](setup/configuration.md)):
+
+```bash
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+### Automated Quality & Verification Commands
+
+```bash
+# Static analysis (Ruff)
+python -m ruff check backend/ ingestion/ tests/
+
+# Unit & integration tests with >= 80% coverage gate
+python -m pytest --cov=backend --cov=ingestion --cov-report=term-missing --cov-report=html
+
+# End-to-End browser suite (requires server running with LOCAL_TEST_MODE=true)
+python tests/e2e/test_inti_e2e.py
+```
