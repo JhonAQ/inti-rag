@@ -4,6 +4,8 @@ from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
+from backend.core.config import settings
+
 
 class LegalQueryRequest(BaseModel):
     """Payload for executing a RAG legal query."""
@@ -19,7 +21,7 @@ class LegalQueryRequest(BaseModel):
         description="Existing session UUID to append this turn; creates a new session if omitted.",
     )
     top_k: int = Field(
-        default=5,
+        default_factory=lambda: settings.RAG_TOP_K,
         ge=1,
         le=10,
         description="Maximum number of statutory chunks to retrieve.",
