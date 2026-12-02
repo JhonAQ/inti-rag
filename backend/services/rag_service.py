@@ -49,7 +49,7 @@ MIN_RRF_THRESHOLD = 0.015
 
 _CITATION_PATTERN = re.compile(
     r"\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*"
-    r"([0-9]+[A-Za-z]?|[IVXLCDM]+)(?:[^\]]*)\]",
+    r"([0-9]+(?:-?[A-Za-z])?|[IVXLCDM]+)(?:[^\]]*)\]",
     re.IGNORECASE,
 )
 

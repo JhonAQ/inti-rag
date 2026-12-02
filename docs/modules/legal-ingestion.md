@@ -102,3 +102,26 @@ To prevent network instability or SPIJ government portal maintenance from blocki
   $$\text{Delay} = 1.5 \times 2^{\text{attempt}} + \text{random jitter}$$
 - **Retry Threshold:** Maximum 3 retry attempts before aborting execution and recording the incident in the audit log.
 - **Idempotency Guarantee:** The unique constraint `(statute_code, article_number)` in the `legal_chunks` table guarantees that re-running the ingestion pipeline updates existing records without duplicating vectors or corrupting the HNSW index.
+
+---
+
+## 5. Production Corpus Source: lexifina/peru-law Register
+
+The SPIJ portal (`spij.minjus.gob.pe`) serves an Angular application rather than statutory text and is frequently unreachable outside the Ministry network. The bundled mirror fixture only contains 22 real articles; the remaining entries are synthetic placeholders flagged with `is_synthetic_template`.
+
+The production corpus is therefore loaded from the [lexifina/peru-law](https://github.com/lexifina/peru-law) register, which republishes the official consolidated text of the Congreso de la República (public domain under Decreto Legislativo 822, article 9) as one Markdown file per provision.
+
+| Aspect | Behavior |
+| :--- | :--- |
+| Module | `ingestion/peru_law_source.py` |
+| Coverage | 2,060 provisions in force (Título Preliminar I-X, articles 1-2122 including suffixed articles such as 233-A); repealed articles are absent |
+| Hierarchy | Book-level path plus the article sumilla (e.g. `Libro V: Derechos Reales > Prescripción adquisitiva de dominio`), indexed by `tsv_content` |
+| Embeddings | OpenRouter `text-embedding-3-small`, strict mode without deterministic fallback, cached by content hash in `data/processed/` |
+| Upsert | Merge on `(statute_code, article_number_raw, sub_chunk_index)` without sending `id`, preserving existing `citation_refs` |
+| Pruning | Rows of the statute absent from the new corpus (synthetic placeholders, repealed articles) are deleted unless `--no-prune` is passed |
+
+```bash
+python -m ingestion.peru_law_source --repo data/raw/peru-law --remote
+```
+
+The register is cloned automatically into `--repo` when absent.

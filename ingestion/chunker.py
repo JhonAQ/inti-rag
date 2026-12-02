@@ -74,7 +74,7 @@ _RE_CAPITULO = re.compile(
 
 # Matches: Articulo 1529.- <body text> or Articulo IV.- <body text>
 _RE_ARTICULO = re.compile(
-    r"^Artículo\s+(\d+[A-Za-z]?|[IVXLCDM]+)\.\-\s*(.*)",
+    r"^Artículo\s+(\d+(?:-?[A-Za-z])?|[IVXLCDM]+)\.\-\s*(.*)",
 )
 
 # Matches inciso/numeral markers for mega-article sub-chunking
