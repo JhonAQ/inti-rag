@@ -47,11 +47,41 @@ SYNTHETIC_ONLY_REFUSAL = (
 MIN_SEMANTIC_FLOOR = 0.35
 MIN_RRF_THRESHOLD = 0.015
 
+STATUTE_LABELS: Dict[str, str] = {
+    "CODIGO_CIVIL_1984": "Código Civil",
+    "CODIGO_PENAL_1991": "Código Penal",
+    "CONSTITUCION_1993": "Constitución",
+    "CODIGO_PROCESAL_CIVIL": "Código Procesal Civil",
+}
+
 _CITATION_PATTERN = re.compile(
-    r"\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*"
-    r"([0-9]+(?:-?[A-Za-z])?|[IVXLCDM]+)(?:[^\]]*)\]",
+    r"\[(?P<norm>Código Procesal Civil|Código Civil|Código Penal|"
+    r"Constitución(?: Política)?(?: del Perú)?),\s*Art\.\s*"
+    r"(?P<art>[0-9]+(?:-?[A-Za-zÑñ])?|[IVXLCDM]+)(?:[^\]]*)\]",
     re.IGNORECASE,
 )
+
+
+def _statute_label(chunk: Dict[str, Any]) -> str:
+    return STATUTE_LABELS.get(str(chunk.get("statute_code", "")), "Código Civil")
+
+
+def _resolve_citation(
+    match: "re.Match[str]", candidate_chunks: List[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """Find the retrieved chunk a bracketed citation refers to (same norm and article)."""
+    norm = match.group("norm").lower()
+    norm = "constitución" if norm.startswith("constitución") else norm
+    token = match.group("art").strip().upper()
+    same_norm = [c for c in candidate_chunks if _statute_label(c).lower() == norm]
+    for chunk in same_norm:
+        if str(chunk["article_number_raw"]).upper() == token:
+            return chunk
+    for chunk in same_norm:
+        if str(chunk["article_number"]) == token:
+            return chunk
+    return None
+
 
 UNVERIFIED_CITATION_MARKER = "[sin verificación directa en el corpus disponible]"
 
@@ -94,13 +124,10 @@ def _fuse_rankings(rankings: List[List[Dict[str, Any]]], limit: int) -> List[Dic
 
 def _annotate_unverified_citations(answer: str, candidate_chunks: List[Dict[str, Any]]) -> str:
     """Replace bracketed citations that no retrieved chunk supports with an explicit marker."""
-    known = {str(c["article_number_raw"]).upper() for c in candidate_chunks} | {
-        str(c["article_number"]) for c in candidate_chunks
-    }
 
     def _replace(match: "re.Match[str]") -> str:
-        token = match.group(1).strip().upper()
-        return match.group(0) if token in known else UNVERIFIED_CITATION_MARKER
+        supported = _resolve_citation(match, candidate_chunks) is not None
+        return match.group(0) if supported else UNVERIFIED_CITATION_MARKER
 
     return _CITATION_PATTERN.sub(_replace, answer)
 
@@ -120,7 +147,7 @@ def _embed_query_local(text: str) -> List[float]:
 def _synthesize_local(system_prompt: str, user_prompt: str) -> Tuple[str, int, int, str]:
     """Deterministic local synthesis citing retrieved <article> blocks strictly."""
     blocks = re.findall(
-        r'<article\s+number="([^"]+)"\s+hierarchy="([^"]*)"\s+url="([^"]*)">\s*(.*?)\s*</article>',
+        r'<article\s+number="([^"]+)"\s+hierarchy="([^"]*)"\s+url="([^"]*)"(?:\s+statute="[^"]*")?>\s*(.*?)\s*</article>',
         user_prompt,
         flags=re.DOTALL,
     )
@@ -229,12 +256,14 @@ def _build_prompts(query: str, chunks: List[Dict[str, Any]]) -> Tuple[str, str]:
     """Assemble XML-delimited prompt adhering to docs/modules/rag-pipeline.md."""
     system_prompt = (
         'Eres "Inti", el asistente jurídico especializado de la Facultad de Derecho de la UNSA.\n'
-        "Responde consultas jurídicas en español basándote EXCLUSIVAMENTE en los fragmentos del "
-        "Código Civil peruano provistos dentro de <statutory_context>.\n\n"
+        "Responde consultas jurídicas en español basándote EXCLUSIVAMENTE en los fragmentos de "
+        "la legislación peruana provistos dentro de <statutory_context>.\n\n"
         "REGLAS ESTRICTAS:\n"
         "1. Fundamenta tu respuesta únicamente en los artículos dentro de <statutory_context>.\n"
         "2. Cada afirmación jurídica debe llevar inmediatamente su cita exacta con el formato "
-        "[Código Civil, Art. X] donde X coincide exactamente con el artículo provisto.\n"
+        "[Norma, Art. X], donde Norma es el valor del atributo statute del artículo "
+        "(por ejemplo [Código Civil, Art. 1969] o [Código Penal, Art. 106]) y X coincide "
+        "exactamente con el número provisto.\n"
         "3. Si ningún fragmento guarda relación con la consulta ni permite responderla "
         f'con certeza jurídica, responde literalmente: "{OUT_OF_SCOPE_REFUSAL}" '
         "Si los fragmentos cubren solo un aspecto de la consulta, responde únicamente lo "
@@ -253,7 +282,8 @@ def _build_prompts(query: str, chunks: List[Dict[str, Any]]) -> Tuple[str, str]:
         context_blocks.append(
             f'<article number="{chunk["article_number_raw"]}" '
             f'hierarchy="{chunk["statutory_hierarchy"]}" '
-            f'url="{chunk["official_spij_url"]}">\n'
+            f'url="{chunk["official_spij_url"]}" '
+            f'statute="{_statute_label(chunk)}">\n'
             f"{chunk['raw_content']}\n"
             "</article>"
         )
@@ -272,14 +302,10 @@ def _extract_verified_citations(
     candidate_chunks: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     """Match bracketed citations in the answer strictly against retrieved candidate chunks."""
-    by_raw = {str(c["article_number_raw"]).upper(): c for c in candidate_chunks}
-    by_num = {str(c["article_number"]): c for c in candidate_chunks}
-
     verified: List[Dict[str, Any]] = []
     seen_ids = set()
     for match in _CITATION_PATTERN.finditer(answer):
-        token = match.group(1).strip().upper()
-        chunk = by_raw.get(token) or by_num.get(token)
+        chunk = _resolve_citation(match, candidate_chunks)
         if chunk and chunk["chunk_id"] not in seen_ids:
             seen_ids.add(chunk["chunk_id"])
             verified.append(chunk)
@@ -329,7 +355,7 @@ class RagService:
         self._sessions.ensure_user_ready(user)
 
         query_embedding = self._embed_fn(query_clean)
-        fetch_count = payload.top_k if not payload.statute_code else max(payload.top_k * 3, 15)
+        fetch_count = payload.top_k if not payload.statute_code else max(payload.top_k * 5, 40)
         try:
             retrieved = self._chunks_repo.search_hybrid(
                 query_text=query_clean,

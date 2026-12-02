@@ -4,7 +4,7 @@
  */
 
 const INLINE_TOKEN_REGEX =
-  /(\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*(?:[0-9]+(?:-?[A-Za-z])?|[IVXLCDM]+)(?:[^\]]*)\]|\[sin verificación directa en el corpus disponible\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/gi;
+  /(\[(?:Código Procesal Civil|Código Civil|Código Penal|Constitución(?: Política)?(?: del Perú)?),\s*Art\.\s*(?:[0-9]+(?:-?[A-Za-zÑñ])?|[IVXLCDM]+)(?:[^\]]*)\]|\[sin verificación directa en el corpus disponible\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/gi;
 
 const UNVERIFIED_MARKER = '[sin verificación directa en el corpus disponible]';
 
@@ -28,7 +28,7 @@ function appendInlineNodes(parent, text, citationMap, onSelectCitation) {
     if (!part) continue;
 
     const citMatch = part.match(
-      /^\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*([0-9]+(?:-?[A-Za-z])?|[IVXLCDM]+)(?:[^\]]*)\]$/i
+      /^\[(?:Código Procesal Civil|Código Civil|Código Penal|Constitución(?: Política)?(?: del Perú)?),\s*Art\.\s*([0-9]+(?:-?[A-Za-zÑñ])?|[IVXLCDM]+)(?:[^\]]*)\]$/i
     );
     if (citMatch) {
       const token = citMatch[1].toUpperCase();

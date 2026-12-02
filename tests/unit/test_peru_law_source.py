@@ -98,7 +98,7 @@ def test_chunker_recognizes_hyphen_suffixed_articles():
 
 def test_citation_pattern_captures_hyphen_suffix():
     match = _CITATION_PATTERN.search("Rigen esos principios [Código Civil, Art. 233-A].")
-    assert match and match.group(1) == "233-A"
+    assert match and match.group("art") == "233-A"
 
 
 # ---------------------------------------------------------------------------
