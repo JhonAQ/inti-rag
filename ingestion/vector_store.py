@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import math
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -103,7 +104,6 @@ def generate_openrouter_embeddings(
                         min(i + batch_size, len(texts)),
                         exc,
                     )
-                    import time
                     time.sleep(2.0 * attempt)
 
             if batch_embeddings is None:

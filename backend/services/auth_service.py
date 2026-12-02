@@ -20,6 +20,11 @@ from backend.schemas.auth import (
     UserRegisterRequest,
 )
 
+# Roles a user may claim through public self-registration. Privileged roles
+# (docent, admin) grant access to institutional reports and must be assigned
+# by an administrator, never requested by the client.
+SELF_SERVICE_ROLES = frozenset({"student", "researcher"})
+
 
 class UserRecord:
     """Internal user record representation."""
@@ -108,7 +113,18 @@ class AuthService:
                 detail=pwd_error,
             )
 
-        # Step 3: Conflict check (duplicate email)
+        # Step 3: Role check (privileged roles cannot be self-assigned)
+        requested_role = (payload.role or "student").strip().lower()
+        if requested_role not in SELF_SERVICE_ROLES:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "El rol solicitado no puede asignarse mediante el registro público. "
+                    "Los roles docente y administrador los asigna un administrador."
+                ),
+            )
+
+        # Step 4: Conflict check (duplicate email)
         with self._lock:
             if email_clean in self._users_by_email:
                 raise HTTPException(
@@ -122,7 +138,7 @@ class AuthService:
                 user_id=user_id,
                 email=email_clean,
                 full_name=payload.full_name.strip(),
-                role=payload.role.strip().lower(),
+                role=requested_role,
                 hashed_password=hashed_pw,
             )
             self._users_by_email[email_clean] = new_record
