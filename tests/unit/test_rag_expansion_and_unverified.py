@@ -66,3 +66,38 @@ def test_expand_safely_tolerates_failures_and_absence():
     assert RagService(expand_fn=lambda q: " plazo, prescripción ")._expand_safely("x") == (
         "plazo, prescripción"
     )
+
+
+def test_build_prompts_includes_conversation_history():
+    from backend.services.rag_service import _build_prompts
+
+    chunk = {
+        "article_number_raw": "1969",
+        "statutory_hierarchy": "Libro VII",
+        "official_spij_url": "https://spij.minjus.gob.pe",
+        "raw_content": "Aquel que por dolo o culpa causa un daño...",
+        "statute_code": "CODIGO_CIVIL_1984",
+    }
+    _, user_prompt = _build_prompts(
+        "¿Y si fue sin culpa?", [chunk], [("¿Quién indemniza un daño?", "El autor.")]
+    )
+    assert user_prompt.startswith("<conversation_history>")
+    assert "<question>¿Quién indemniza un daño?</question>" in user_prompt
+    assert 'statute="Código Civil"' in user_prompt
+
+
+def test_load_history_returns_last_turns_and_tolerates_errors():
+    from types import SimpleNamespace
+
+    logs = [SimpleNamespace(user_query=f"q{i}", assistant_response=f"a{i}") for i in range(5)]
+
+    class Sessions:
+        def get_session(self, user, session_id):
+            if session_id == "broken":
+                raise RuntimeError("down")
+            return SimpleNamespace(logs=logs)
+
+    svc = RagService(sessions=Sessions())
+    assert svc._load_history(None, None) == []
+    assert svc._load_history(None, "broken") == []
+    assert svc._load_history(None, "s1") == [("q2", "a2"), ("q3", "a3"), ("q4", "a4")]
