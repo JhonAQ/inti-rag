@@ -37,6 +37,10 @@
           </div>
         </div>
 
+        <button type="button" class="btn-secondary-nav" id="btn-open-reports" hidden>
+          <span>Reporte Docente</span>
+        </button>
+
         <button type="button" class="btn-logout" id="btn-logout">
           <span class="ui-icon-slot" data-icon="logout" aria-hidden="true"></span>
           <span>Salir</span>
@@ -71,8 +75,21 @@
     <main class="research-pane" role="main">
       <div class="research-header">
         <h1 id="research-title" class="research-title">Nueva consulta jurídica</h1>
-        <span class="corpus-badge">Código Civil 1984 · SPIJ</span>
+        <div class="header-actions-group">
+          <span class="corpus-badge">Código Civil 1984 · SPIJ</span>
+          <button type="button" id="btn-export-session" class="btn-header-action" disabled>
+            Exportar Markdown
+          </button>
+        </div>
       </div>
+
+      <section id="reports-panel" class="reports-panel" hidden aria-label="Reporte institucional consolidado">
+        <div class="reports-panel-header">
+          <h2 class="reports-panel-title">Reporte Consolidado de Uso y Calidad (Docente/Admin)</h2>
+          <button type="button" id="btn-close-reports" class="btn-header-action">Cerrar</button>
+        </div>
+        <div id="reports-grid" class="reports-grid"></div>
+      </section>
 
       <div id="status-banner" class="status-banner" role="alert" aria-live="polite"></div>
 
@@ -92,9 +109,17 @@
           placeholder="Describa el caso o artículo a consultar (ej. responsabilidad extracontractual, nulidad del acto jurídico, compraventa)..."></textarea>
         <div class="composer-footer">
           <span class="composer-hint">Cada respuesta cita únicamente artículos verificados en el corpus indexado.</span>
-          <button type="submit" id="btn-submit-query" class="btn-query">
-            Consultar Asistente
-          </button>
+          <div class="composer-controls">
+            <label for="statute-filter" class="sr-only">Filtrar cuerpo normativo</label>
+            <select id="statute-filter" name="statute_code" class="statute-select">
+              <option value="">Todos los cuerpos normativos</option>
+              <option value="CODIGO_CIVIL_1984">Código Civil (1984)</option>
+              <option value="CODIGO_PROCESAL_CIVIL">Código Procesal Civil</option>
+            </select>
+            <button type="submit" id="btn-submit-query" class="btn-query">
+              Consultar Asistente
+            </button>
+          </div>
         </div>
       </form>
     </main>

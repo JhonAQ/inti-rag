@@ -4,7 +4,7 @@
  */
 
 const INLINE_TOKEN_REGEX =
-  /(\[Código Civil,\s*Art\.\s*(?:[0-9]+[A-Za-z]?|[IVXLCDM]+)(?:[^\]]*)\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/gi;
+  /(\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*(?:[0-9]+[A-Za-z]?|[IVXLCDM]+)(?:[^\]]*)\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/gi;
 
 function buildCitationMap(citations) {
   const map = new Map();
@@ -26,7 +26,7 @@ function appendInlineNodes(parent, text, citationMap, onSelectCitation) {
     if (!part) continue;
 
     const citMatch = part.match(
-      /^\[Código Civil,\s*Art\.\s*([0-9]+[A-Za-z]?|[IVXLCDM]+)(?:[^\]]*)\]$/i
+      /^\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*([0-9]+[A-Za-z]?|[IVXLCDM]+)(?:[^\]]*)\]$/i
     );
     if (citMatch) {
       const token = citMatch[1].toUpperCase();

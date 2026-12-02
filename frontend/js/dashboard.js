@@ -39,7 +39,13 @@ const dom = {
   thread: document.getElementById('conversation-thread'),
   queryForm: document.getElementById('query-form'),
   queryInput: document.getElementById('legal-query-input'),
-  btnSubmitQuery: document.getElementById('btn-submit-query')
+  statuteFilter: document.getElementById('statute-filter'),
+  btnSubmitQuery: document.getElementById('btn-submit-query'),
+  btnExportSession: document.getElementById('btn-export-session'),
+  btnOpenReports: document.getElementById('btn-open-reports'),
+  reportsPanel: document.getElementById('reports-panel'),
+  reportsGrid: document.getElementById('reports-grid'),
+  btnCloseReports: document.getElementById('btn-close-reports')
 };
 
 function formatRole(role) {
@@ -120,6 +126,9 @@ function renderSessionsList() {
   }
 
   for (const session of state.sessions) {
+    const row = document.createElement('div');
+    row.className = `session-row${session.id === state.activeSessionId ? ' is-active' : ''}`;
+
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `session-item${session.id === state.activeSessionId ? ' is-active' : ''}`;
@@ -142,7 +151,33 @@ function renderSessionsList() {
         closeAllOverlays();
       }
     });
-    dom.sessionsList.appendChild(btn);
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn-delete-session';
+    delBtn.textContent = 'Eliminar';
+    delBtn.setAttribute('aria-label', `Eliminar sesion ${session.session_title}`);
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handleDeleteSession(session.id);
+    });
+
+    row.appendChild(btn);
+    row.appendChild(delBtn);
+    dom.sessionsList.appendChild(row);
+  }
+}
+
+async function handleDeleteSession(sessionId) {
+  try {
+    await ApiClient.deleteSession(state.token, sessionId);
+    if (state.activeSessionId === sessionId) {
+      startNewSession();
+    }
+    await loadSessions();
+    showBanner('Sesión eliminada del historial.', 'success');
+  } catch (err) {
+    showBanner(err.message || 'No se pudo eliminar la sesión.', 'error');
   }
 }
 
@@ -265,8 +300,40 @@ function renderThread() {
       meta.appendChild(latSpan);
     }
 
+    if (turn.id) {
+      const feedbackGroup = document.createElement('div');
+      feedbackGroup.className = 'feedback-group';
+
+      const btnUseful = document.createElement('button');
+      btnUseful.type = 'button';
+      btnUseful.className = 'btn-feedback';
+      btnUseful.dataset.rating = 'useful';
+      btnUseful.textContent = 'Útil';
+
+      const btnInaccurate = document.createElement('button');
+      btnInaccurate.type = 'button';
+      btnInaccurate.className = 'btn-feedback';
+      btnInaccurate.dataset.rating = 'inaccurate';
+      btnInaccurate.textContent = 'Inexacta';
+
+      btnUseful.addEventListener('click', () =>
+        handleFeedbackSubmit(turn.id, 'useful', btnUseful, btnInaccurate)
+      );
+      btnInaccurate.addEventListener('click', () =>
+        handleFeedbackSubmit(turn.id, 'inaccurate', btnInaccurate, btnUseful)
+      );
+
+      feedbackGroup.appendChild(btnUseful);
+      feedbackGroup.appendChild(btnInaccurate);
+      meta.appendChild(feedbackGroup);
+    }
+
     article.appendChild(meta);
     dom.thread.appendChild(article);
+  }
+
+  if (dom.btnExportSession) {
+    dom.btnExportSession.disabled = state.activeLogs.length === 0;
   }
 }
 
@@ -331,6 +398,9 @@ function startNewSession() {
   state.activeSessionId = null;
   state.activeLogs = [];
   dom.researchTitle.textContent = 'Nueva consulta jurídica';
+  if (dom.btnExportSession) {
+    dom.btnExportSession.disabled = true;
+  }
   renderSessionsList();
   renderEmptyThread();
   renderInspectorCitation(dom.inspectorBody, null);
@@ -338,6 +408,95 @@ function startNewSession() {
     closeAllOverlays();
   }
   dom.queryInput?.focus();
+}
+
+async function handleFeedbackSubmit(queryLogId, rating, activeBtn, otherBtn) {
+  try {
+    await ApiClient.submitFeedback(state.token, queryLogId, { rating });
+    activeBtn.classList.add('is-selected');
+    otherBtn.classList.remove('is-selected');
+    showBanner(
+      rating === 'useful'
+        ? 'Calificación registrada: respuesta marcada como útil.'
+        : 'Calificación registrada: respuesta marcada para revisión.',
+      'success'
+    );
+  } catch (err) {
+    showBanner(err.message || 'No se pudo guardar su calificación.', 'error');
+  }
+}
+
+function exportActiveSessionMarkdown() {
+  if (!state.activeLogs.length) {
+    showBanner('No hay consultas activas para exportar.', 'warning');
+    return;
+  }
+  const title = dom.researchTitle?.textContent || 'Expediente Jurídico Inti';
+  const lines = [`# ${title}`, '', `Exportado: ${new Date().toISOString()}`, ''];
+  for (const [idx, turn] of state.activeLogs.entries()) {
+    lines.push(`## Consulta ${idx + 1}: ${turn.user_query}`, '', turn.assistant_response || '', '');
+    if (turn.citations && turn.citations.length) {
+      lines.push('### Citas verificadas');
+      for (const cit of turn.citations) {
+        const art = cit.article_number_raw || cit.article_number;
+        lines.push(`- Art. ${art} (${cit.statutory_hierarchy || 'Norma'})`);
+      }
+      lines.push('');
+    }
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `inti-expediente-${state.activeSessionId || 'sesion'}.md`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+  showBanner('Expediente exportado en formato Markdown.', 'success');
+}
+
+async function toggleReportsPanel() {
+  if (!dom.reportsPanel) return;
+  const shouldOpen = dom.reportsPanel.hidden;
+  dom.reportsPanel.hidden = !shouldOpen;
+  if (!shouldOpen) return;
+
+  dom.reportsGrid.textContent = '';
+  const loading = document.createElement('p');
+  loading.className = 'loading-state-text';
+  loading.textContent = 'Calculando métricas institucionales...';
+  dom.reportsGrid.appendChild(loading);
+
+  try {
+    const report = await ApiClient.getConsolidatedReport(state.token);
+    dom.reportsGrid.textContent = '';
+
+    const kpis = [
+      { label: 'Sesiones Totales', value: String(report.total_sessions) },
+      { label: 'Consultas Procesadas', value: String(report.total_queries) },
+      { label: 'Latencia Media', value: `${Math.round(report.avg_latency_ms)} ms` },
+      { label: 'Satisfacción', value: `${report.satisfaction_rate_pct}% (${report.useful_feedback}/${report.total_feedback})` },
+      { label: 'Estado Caché TTL', value: report.cache_hit ? `HIT (${report.cache_ttl_seconds}s)` : `MISS (${report.cache_ttl_seconds}s)` }
+    ];
+
+    for (const kpi of kpis) {
+      const card = document.createElement('div');
+      card.className = 'report-kpi-card';
+      const lbl = document.createElement('span');
+      lbl.className = 'report-kpi-label';
+      lbl.textContent = kpi.label;
+      const val = document.createElement('strong');
+      val.className = 'report-kpi-value';
+      val.textContent = kpi.value;
+      card.appendChild(lbl);
+      card.appendChild(val);
+      dom.reportsGrid.appendChild(card);
+    }
+  } catch (err) {
+    dom.reportsPanel.hidden = true;
+    showBanner(err.message || 'Acceso denegado al reporte institucional.', 'error');
+  }
 }
 
 async function handleQuerySubmit(event) {
@@ -357,10 +516,12 @@ async function handleQuerySubmit(event) {
   dom.btnSubmitQuery.textContent = 'Consultando corpus...';
 
   try {
+    const statuteCode = dom.statuteFilter?.value || null;
     const result = await ApiClient.executeQuery(state.token, {
       query,
       sessionId: state.activeSessionId,
-      topK: 5
+      topK: 5,
+      statuteCode
     });
 
     dom.queryInput.value = '';
@@ -427,6 +588,10 @@ function init() {
     dom.userName.textContent = displayName;
     dom.userRole.textContent = formatRole(state.user.role);
     dom.sidebarUserEmail.textContent = state.user.email;
+    const isSupervisor = ['docent', 'admin'].includes(String(state.user.role || '').toLowerCase());
+    if (dom.btnOpenReports) {
+      dom.btnOpenReports.hidden = !isSupervisor;
+    }
   }
 
   renderEmptyThread();
@@ -436,6 +601,11 @@ function init() {
     AuthSession.clearSession();
     window.location.replace('index.html');
   });
+  dom.btnOpenReports?.addEventListener('click', toggleReportsPanel);
+  dom.btnCloseReports?.addEventListener('click', () => {
+    if (dom.reportsPanel) dom.reportsPanel.hidden = true;
+  });
+  dom.btnExportSession?.addEventListener('click', exportActiveSessionMarkdown);
   dom.btnOpenDrawer?.addEventListener('click', openMobileDrawer);
   dom.btnCloseDrawer?.addEventListener('click', closeAllOverlays);
   dom.btnCloseInspector?.addEventListener('click', closeAllOverlays);

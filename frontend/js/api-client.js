@@ -349,10 +349,38 @@ export const ApiClient = {
   },
 
   /**
+   * Elimina una sesión de consulta propiedad del usuario autenticado (HU-06)
+   * Endpoint: DELETE /api/v1/sessions/{sessionId}
+   */
+  async deleteSession(token, sessionId) {
+    const response = await fetch(`${this.config.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/json'
+      }
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new ApiError(response.status, data?.detail || 'No se pudo eliminar la sesión');
+    }
+    return true;
+  },
+
+  /**
    * Ejecuta una consulta jurídica híbrida contra el motor RAG y guarda el turno en el historial
    * Endpoint: POST /api/v1/queries
    */
-  async executeQuery(token, { query, sessionId = null, topK = 5 }) {
+  async executeQuery(token, { query, sessionId = null, topK = 5, statuteCode = null }) {
+    const payload = {
+      query,
+      session_id: sessionId,
+      top_k: topK
+    };
+    if (statuteCode) {
+      payload.statute_code = statuteCode;
+    }
+
     const response = await fetch(`${this.config.baseUrl}/api/v1/queries`, {
       method: 'POST',
       headers: {
@@ -360,15 +388,53 @@ export const ApiClient = {
         'Content-Type': 'application/json',
         'Accept': 'application/json'
       },
-      body: JSON.stringify({
-        query,
-        session_id: sessionId,
-        top_k: topK
-      })
+      body: JSON.stringify(payload)
     });
     const data = await response.json().catch(() => null);
     if (!response.ok) {
       throw new ApiError(response.status, data?.detail || 'No se pudo procesar la consulta jurídica');
+    }
+    return data;
+  },
+
+  /**
+   * Registra calificación de utilidad jurídica sobre una respuesta (HU-11)
+   * Endpoint: POST /api/v1/queries/{queryLogId}/feedback
+   */
+  async submitFeedback(token, queryLogId, { rating, comment = null }) {
+    const response = await fetch(
+      `${this.config.baseUrl}/api/v1/queries/${encodeURIComponent(queryLogId)}/feedback`,
+      {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        body: JSON.stringify({ rating, comment })
+      }
+    );
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new ApiError(response.status, data?.detail || 'No se pudo registrar la calificación');
+    }
+    return data;
+  },
+
+  /**
+   * Consulta métricas consolidadas institucionales (solo Docente / Admin - HU-09)
+   * Endpoint: GET /api/v1/reports/consolidated
+   */
+  async getConsolidatedReport(token) {
+    const response = await fetch(`${this.config.baseUrl}/api/v1/reports/consolidated`, {
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/json'
+      }
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new ApiError(response.status, data?.detail || 'Acceso restringido al reporte consolidado');
     }
     return data;
   }

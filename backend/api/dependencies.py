@@ -61,3 +61,24 @@ async def get_current_user(
         full_name=claims.get("full_name", ""),
         role=claims.get("role", "student"),
     )
+
+
+def require_roles(*allowed_roles: str):
+    """Build a FastAPI dependency that restricts access to specific institutional roles."""
+    normalized = {role.strip().lower() for role in allowed_roles if role.strip()}
+
+    async def _role_checker(
+        current_user: UserProfileResponse = Depends(get_current_user),
+    ) -> UserProfileResponse:
+        user_role = (current_user.role or "").strip().lower()
+        if user_role not in normalized:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Acceso denegado para el rol '{current_user.role}'. "
+                    f"Se requiere uno de: {', '.join(sorted(normalized))}."
+                ),
+            )
+        return current_user
+
+    return _role_checker

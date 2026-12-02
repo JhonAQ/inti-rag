@@ -24,6 +24,11 @@ class LegalQueryRequest(BaseModel):
         le=10,
         description="Maximum number of statutory chunks to retrieve.",
     )
+    statute_code: Optional[str] = Field(
+        default=None,
+        max_length=64,
+        description="Optional statute code filter (e.g. CODIGO_CIVIL_1984).",
+    )
 
 
 class RetrievedArticleResponse(BaseModel):

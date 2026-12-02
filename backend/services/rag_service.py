@@ -12,6 +12,7 @@ from backend.core.config import settings
 from backend.repositories.exceptions import RepositoryError, StorageUnavailableError
 from backend.repositories.legal_chunks_repository import (
     LegalChunksRepository,
+    LocalSeedLegalChunksRepository,
     SupabaseLegalChunksRepository,
 )
 from backend.schemas.auth import UserProfileResponse
@@ -20,7 +21,12 @@ from backend.schemas.queries import (
     LegalQueryResponse,
     RetrievedArticleResponse,
 )
-from backend.services.session_service import SessionService, session_service
+from backend.services.session_service import (
+    SessionService,
+    _local_session_service,
+    get_session_service,
+    session_service,
+)
 
 logger = logging.getLogger("inti.services.rag")
 
@@ -42,7 +48,8 @@ MIN_SEMANTIC_FLOOR = 0.35
 MIN_RRF_THRESHOLD = 0.015
 
 _CITATION_PATTERN = re.compile(
-    r"\[Código Civil,\s*Art\.\s*([0-9]+[A-Za-z]?|[IVXLCDM]+)(?:[^\]]*)\]",
+    r"\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*"
+    r"([0-9]+[A-Za-z]?|[IVXLCDM]+)(?:[^\]]*)\]",
     re.IGNORECASE,
 )
 
@@ -50,6 +57,44 @@ _EXPLICIT_ARTICLE_QUERY_PATTERN = re.compile(
     r"\bart[ií]culo\s+([0-9]+[A-Za-z]?|[IVXLCDM]+)\b",
     re.IGNORECASE,
 )
+
+
+def _embed_query_local(text: str) -> List[float]:
+    """Deterministic zero-network pseudo-embedding for LOCAL_TEST_MODE."""
+    seed = sum(ord(ch) for ch in text) or 1
+    return [round(((seed * (i + 1)) % 97) / 97.0, 4) for i in range(16)]
+
+
+def _synthesize_local(system_prompt: str, user_prompt: str) -> Tuple[str, int, int, str]:
+    """Deterministic local synthesis citing retrieved <article> blocks strictly."""
+    blocks = re.findall(
+        r'<article\s+number="([^"]+)"\s+hierarchy="([^"]*)"\s+url="([^"]*)">\s*(.*?)\s*</article>',
+        user_prompt,
+        flags=re.DOTALL,
+    )
+    if not blocks:
+        return OUT_OF_SCOPE_REFUSAL, 60, 20, "local-deterministic-rag"
+
+    excerpts: List[str] = []
+    for art_num, hierarchy, _url, content in blocks[:2]:
+        statute_label = (
+            "Código Procesal Civil"
+            if "Postulacion del Proceso" in hierarchy or art_num == "424"
+            else "Código Civil"
+        )
+        snippet = " ".join(content.split())
+        excerpts.append(
+            f"Conforme al {statute_label}, Art. {art_num} "
+            f"[{statute_label}, Art. {art_num}]: {snippet}"
+        )
+
+    answer = (
+        "De acuerdo con los artículos recuperados del corpus oficial indexado:\n\n"
+        + "\n\n".join(excerpts)
+    )
+    prompt_est = max(len(user_prompt) // 4, 80)
+    completion_est = max(len(answer) // 4, 40)
+    return answer, prompt_est, completion_est, "local-deterministic-rag"
 
 
 def _embed_query_openrouter(text: str) -> List[float]:
@@ -218,12 +263,20 @@ class RagService:
         self._sessions.ensure_user_ready(user)
 
         query_embedding = self._embed_fn(query_clean)
+        fetch_count = payload.top_k if not payload.statute_code else max(payload.top_k * 3, 15)
         try:
             retrieved = self._chunks_repo.search_hybrid(
                 query_text=query_clean,
                 query_embedding=query_embedding,
-                match_count=payload.top_k,
+                match_count=fetch_count,
             )
+            if payload.statute_code:
+                expected_statute = payload.statute_code.strip().upper()
+                retrieved = [
+                    c
+                    for c in retrieved
+                    if str(c.get("statute_code", "")).strip().upper() == expected_statute
+                ][: payload.top_k]
         except StorageUnavailableError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -305,6 +358,7 @@ class RagService:
         citation_records = [
             {
                 "chunk_id": c["chunk_id"],
+                "statute_code": c.get("statute_code", "CODIGO_CIVIL_1984"),
                 "article_number": c["article_number"],
                 "article_number_raw": c["article_number_raw"],
                 "statutory_hierarchy": c["statutory_hierarchy"],
@@ -315,7 +369,8 @@ class RagService:
             for idx, c in enumerate(verified_chunks)
         ]
 
-        saved_log = self._sessions.record_interaction(
+        sessions_svc = self._sessions or get_session_service()
+        saved_log = sessions_svc.record_interaction(
             user=user,
             session_id=payload.session_id,
             user_query=query_clean,
@@ -343,8 +398,16 @@ class RagService:
 
 
 rag_service = RagService()
+_local_rag_service = RagService(
+    chunks_repository=LocalSeedLegalChunksRepository(),
+    sessions=_local_session_service,
+    embed_fn=_embed_query_local,
+    synthesize_fn=_synthesize_local,
+)
 
 
 def get_rag_service() -> RagService:
     """FastAPI dependency provider for RagService."""
+    if settings.LOCAL_TEST_MODE:
+        return _local_rag_service
     return rag_service
