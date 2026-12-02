@@ -1,9 +1,10 @@
 """RAG orchestration service for hybrid retrieval, grounded synthesis, and history persistence."""
 
+import json
 import logging
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException, status
@@ -287,6 +288,63 @@ def _detect_statute_mention(query: str) -> Optional[str]:
     return found[0] if len(found) == 1 else None
 
 
+def _synthesize_openrouter_stream(
+    system_prompt: str, user_prompt: str
+) -> Iterator[Tuple[str, Any]]:
+    """Stream answer deltas from OpenRouter, ending with a usage tuple."""
+    api_key = settings.OPENROUTER_API_KEY
+    if not api_key or "dummy" in api_key.lower():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="OPENROUTER_API_KEY no esta configurada para sintesis LLM.",
+        )
+    model = settings.OPENROUTER_MODEL
+    prompt_tokens = completion_tokens = 0
+    try:
+        with httpx.Client(timeout=httpx.Timeout(60.0, read=60.0)) as client:
+            with client.stream(
+                "POST",
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "temperature": settings.RAG_TEMPERATURE,
+                    "stream": True,
+                    "usage": {"include": True},
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                },
+            ) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    data = line[6:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
+                    usage = chunk.get("usage") or {}
+                    if usage:
+                        prompt_tokens = int(usage.get("prompt_tokens", 0))
+                        completion_tokens = int(usage.get("completion_tokens", 0))
+                    for choice in chunk.get("choices") or []:
+                        delta = (choice.get("delta") or {}).get("content")
+                        if delta:
+                            yield ("token", delta)
+    except httpx.HTTPError as exc:
+        logger.error("OpenRouter streaming error: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Error al generar la respuesta con el servicio de inferencia LLM.",
+        ) from exc
+    yield ("usage", (prompt_tokens, completion_tokens, model))
+
+
 def _build_prompts(
     query: str,
     chunks: List[Dict[str, Any]],
@@ -372,6 +430,7 @@ class RagService:
         embed_fn: Optional[Callable[[str], List[float]]] = None,
         synthesize_fn: Optional[Callable[[str, str], Tuple[str, int, int, str]]] = None,
         expand_fn: Optional[Callable[[str], str]] = None,
+        stream_fn: Optional[Callable[[str, str], Iterator[Tuple[str, Any]]]] = None,
     ) -> None:
         self._chunks_repo: LegalChunksRepository = (
             chunks_repository or SupabaseLegalChunksRepository()
@@ -381,6 +440,7 @@ class RagService:
         self._synthesize_fn = synthesize_fn or _synthesize_openrouter
         # Optional colloquial-to-technical query rewriting; disabled when not injected.
         self._expand_fn = expand_fn
+        self._stream_fn = stream_fn
 
     def _load_history(
         self, user: UserProfileResponse, session_id: Optional[str]
@@ -468,10 +528,30 @@ class RagService:
         payload: LegalQueryRequest,
     ) -> LegalQueryResponse:
         """Execute end-to-end hybrid RAG query and persist turn into user history."""
+        final: Optional[LegalQueryResponse] = None
+        for event in self.stream_query(user, payload, stream_tokens=False):
+            if event["type"] == "final":
+                final = event["data"]
+        assert final is not None
+        return final
+
+    def stream_query(
+        self,
+        user: UserProfileResponse,
+        payload: LegalQueryRequest,
+        stream_tokens: bool = True,
+    ) -> Iterator[Dict[str, Any]]:
+        """Run the RAG pipeline yielding progress, token and final events (SSE contract)."""
         t0 = time.monotonic()
         query_clean = payload.query.strip()
         if _SMALLTALK_PATTERN.match(query_clean):
-            return self._smalltalk_response(user, payload, query_clean, t0)
+            yield {
+                "type": "final",
+                "data": self._smalltalk_response(user, payload, query_clean, t0),
+            }
+            return
+
+        yield {"type": "status", "stage": "understanding", "label": "Interpretando la consulta"}
 
         # Verify user persistence readiness before incurring OpenRouter embedding/LLM calls
         self._sessions.ensure_user_ready(user)
@@ -489,6 +569,14 @@ class RagService:
             _detect_statute_mention(query_clean) or ""
         )
 
+        if statute_filter:
+            yield {
+                "type": "status",
+                "stage": "understanding",
+                "label": "Limitando la búsqueda a "
+                + STATUTE_LABELS.get(statute_filter, statute_filter),
+            }
+        yield {"type": "status", "stage": "retrieving", "label": "Buscando artículos en el corpus"}
         query_embedding = self._embed_fn(search_query)
         fetch_count = payload.top_k if not statute_filter else max(payload.top_k * 5, 40)
         try:
@@ -499,6 +587,12 @@ class RagService:
             )
             expanded_query = self._expand_safely(expansion_input)
             if expanded_query:
+                yield {
+                    "type": "status",
+                    "stage": "retrieving",
+                    "label": "Ampliando la búsqueda con términos jurídicos",
+                    "detail": expanded_query,
+                }
                 expanded_hits = self._chunks_repo.search_hybrid(
                     query_text=expanded_query,
                     query_embedding=self._embed_fn(f"{query_clean}\n{expanded_query}"),
@@ -538,6 +632,14 @@ class RagService:
             real_relevant += [
                 c for c in retrieved if c.get("is_neighbor") and not c["is_synthetic_template"]
             ]
+        yield {
+            "type": "status",
+            "stage": "retrieved",
+            "label": f"{len(real_relevant)} artículos relevantes encontrados",
+            "articles": [
+                f"{_statute_label(c)}, Art. {c['article_number_raw']}" for c in real_relevant
+            ],
+        }
 
         # If the student explicitly named an article whose chunk is synthetic, refuse instead
         # of substituting an unrelated real article promoted by the real-first candidate pool.
@@ -584,10 +686,22 @@ class RagService:
             model_used = "synthetic-template-guardrail"
         else:
             system_prompt, user_prompt = _build_prompts(query_clean, real_relevant, history)
-            answer, prompt_tokens, completion_tokens, model_used = self._synthesize_fn(
-                system_prompt,
-                user_prompt,
-            )
+            yield {"type": "status", "stage": "generating", "label": "Redactando la respuesta"}
+            if stream_tokens and self._stream_fn is not None:
+                parts: List[str] = []
+                model_used = settings.OPENROUTER_MODEL
+                for kind, value in self._stream_fn(system_prompt, user_prompt):
+                    if kind == "token":
+                        parts.append(value)
+                        yield {"type": "token", "text": value}
+                    elif kind == "usage":
+                        prompt_tokens, completion_tokens, model_used = value
+                answer = "".join(parts).strip()
+            else:
+                answer, prompt_tokens, completion_tokens, model_used = self._synthesize_fn(
+                    system_prompt,
+                    user_prompt,
+                )
             out_of_scope = OUT_OF_SCOPE_REFUSAL.lower() in answer.lower()
             answer = _annotate_unverified_citations(answer, real_relevant)
             verified_chunks = _extract_verified_citations(answer, real_relevant)
@@ -622,7 +736,7 @@ class RagService:
             citations=citation_records,
         )
 
-        return LegalQueryResponse(
+        response = LegalQueryResponse(
             session_id=saved_log.session_id,
             query_log_id=saved_log.id,
             query=query_clean,
@@ -635,9 +749,12 @@ class RagService:
             citations=[RetrievedArticleResponse(**c) for c in verified_chunks],
             retrieved_chunks=[RetrievedArticleResponse(**c) for c in retrieved],
         )
+        yield {"type": "final", "data": response}
 
 
-rag_service = RagService(expand_fn=_expand_query_openrouter)
+rag_service = RagService(
+    expand_fn=_expand_query_openrouter, stream_fn=_synthesize_openrouter_stream
+)
 _local_rag_service = RagService(
     chunks_repository=LocalSeedLegalChunksRepository(),
     sessions=_local_session_service,

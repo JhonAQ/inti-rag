@@ -398,6 +398,55 @@ export const ApiClient = {
   },
 
   /**
+   * Ejecuta una consulta con streaming SSE: etapas de progreso, tokens y resultado final.
+   * Endpoint: POST /api/v1/queries/stream
+   * @param {string} token
+   * @param {Object} params
+   * @param {(event: Object) => void} onEvent - recibe {type: 'status'|'token'|'final'|'error', ...}
+   */
+  async streamQuery(token, { query, sessionId = null, statuteCode = null }, onEvent) {
+    const payload = { query, session_id: sessionId };
+    if (statuteCode) payload.statute_code = statuteCode;
+
+    const response = await fetch(`${this.config.baseUrl}/api/v1/queries/stream`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream'
+      },
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok || !response.body) {
+      const data = await response.json().catch(() => null);
+      throw new ApiError(response.status, data?.detail || 'No se pudo procesar la consulta jurídica');
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const rawEvent = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        for (const line of rawEvent.split('\n')) {
+          if (!line.startsWith('data: ')) continue;
+          try {
+            onEvent(JSON.parse(line.slice(6)));
+          } catch (err) {
+            console.warn('[ApiClient] Evento SSE inválido:', err);
+          }
+        }
+        boundary = buffer.indexOf('\n\n');
+      }
+    }
+  },
+
+  /**
    * Registra calificación de utilidad jurídica sobre una respuesta (HU-11)
    * Endpoint: POST /api/v1/queries/{queryLogId}/feedback
    */
