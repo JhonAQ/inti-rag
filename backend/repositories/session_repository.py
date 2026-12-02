@@ -144,7 +144,7 @@ class SupabaseSessionRepository(SessionRepository):
                     "id,session_id,user_query,assistant_response,response_latency_ms,"
                     "prompt_tokens,completion_tokens,model_used,created_at,"
                     "citation_refs(id,chunk_id,similarity_score,inline_citation_index,"
-                    "legal_chunks(article_number,article_number_raw,statutory_hierarchy,"
+                    "legal_chunks(statute_code,article_number,article_number_raw,statutory_hierarchy,"
                     "official_spij_url))"
                 ),
                 "session_id": f"eq.{session_id}",
@@ -162,6 +162,7 @@ class SupabaseSessionRepository(SessionRepository):
                     {
                         "id": cit["id"],
                         "chunk_id": cit["chunk_id"],
+                        "statute_code": chunk_info.get("statute_code") or "CODIGO_CIVIL_1984",
                         "article_number": chunk_info.get("article_number"),
                         "article_number_raw": chunk_info.get("article_number_raw"),
                         "statutory_hierarchy": chunk_info.get("statutory_hierarchy"),
@@ -282,21 +283,30 @@ class SupabaseSessionRepository(SessionRepository):
         return {"session_id": session_id, **payload}
 
     def get_consolidated_metrics(self) -> Dict[str, Any]:
-        sessions = self._client.request(
-            "GET",
-            "/rest/v1/query_sessions",
-            params={"select": "id"},
-        ) or []
-        logs = self._client.request(
-            "GET",
-            "/rest/v1/query_logs",
-            params={"select": "id,response_latency_ms"},
-        ) or []
-        feedbacks = self._client.request(
-            "GET",
-            "/rest/v1/query_feedback",
-            params={"select": "rating"},
-        ) or []
+        sessions = (
+            self._client.request(
+                "GET",
+                "/rest/v1/query_sessions",
+                params={"select": "id"},
+            )
+            or []
+        )
+        logs = (
+            self._client.request(
+                "GET",
+                "/rest/v1/query_logs",
+                params={"select": "id,response_latency_ms"},
+            )
+            or []
+        )
+        feedbacks = (
+            self._client.request(
+                "GET",
+                "/rest/v1/query_feedback",
+                params={"select": "rating"},
+            )
+            or []
+        )
         useful = sum(1 for item in feedbacks if item.get("rating") == "useful")
         inaccurate = sum(1 for item in feedbacks if item.get("rating") == "inaccurate")
         latencies = [float(item.get("response_latency_ms") or 0.0) for item in logs]
@@ -459,9 +469,7 @@ class InMemorySessionRepository(SessionRepository):
             avg_lat = round(sum(latencies) / total_queries, 2) if total_queries else 0.0
 
             useful = sum(1 for f in self._feedback.values() if f.get("rating") == "useful")
-            inaccurate = sum(
-                1 for f in self._feedback.values() if f.get("rating") == "inaccurate"
-            )
+            inaccurate = sum(1 for f in self._feedback.values() if f.get("rating") == "inaccurate")
 
             statute_counts: Dict[str, int] = {}
             for log in all_logs:

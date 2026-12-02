@@ -86,11 +86,13 @@ def _resolve_citation(
 UNVERIFIED_CITATION_MARKER = "[sin verificación directa en el corpus disponible]"
 
 QUERY_EXPANSION_PROMPT = (
-    "Eres un asistente que reformula consultas de estudiantes para buscar en el Código Civil "
-    "peruano. Convierte la consulta en una lista de entre 5 y 12 términos jurídicos técnicos "
-    "e instituciones del derecho civil peruano que la respondan (por ejemplo: responsabilidad "
-    "extracontractual, indemnización, prescripción extintiva, plazo). Responde solo con los "
-    "términos separados por comas, sin números de artículo, sin explicaciones."
+    "Eres un asistente que reformula consultas de estudiantes para buscar en la legislación "
+    "peruana (Código Civil, Código Penal, Código Procesal Civil y Constitución). Convierte la "
+    "pregunta actual en una lista de entre 5 y 12 términos jurídicos técnicos e instituciones "
+    "que la respondan (por ejemplo: responsabilidad extracontractual, indemnización, "
+    "prescripción extintiva). Si se incluye una pregunta anterior y la actual es un "
+    "seguimiento de ella, incorpora el tema anterior; si la actual cambia de tema, ignórala. "
+    "Responde solo con los términos separados por comas, sin números de artículo."
 )
 
 _RRF_FUSION_K = 60
@@ -253,6 +255,36 @@ def _synthesize_openrouter(system_prompt: str, user_prompt: str) -> Tuple[str, i
 
 
 HISTORY_TURNS = 3
+NEIGHBOR_SEEDS = 3
+NEIGHBOR_RADIUS = 2
+
+SMALLTALK_RESPONSE = (
+    "Hola, soy Inti, el asistente jurídico de la UNSA. Formule su consulta sobre el Código "
+    "Civil, el Código Penal, el Código Procesal Civil o la Constitución y le responderé con "
+    "los artículos que la respaldan."
+)
+_SMALLTALK_PATTERN = re.compile(
+    r"^\s*(hola|holi|buen[oa]s?( d[ií]as| tardes| noches)?|hey|saludos|gracias|muchas gracias|"
+    r"ok|okay|vale|adi[oó]s|chau|qu[eé] tal|c[oó]mo est[aá]s|test|prueba)[\s!¡.,?¿]*$",
+    re.IGNORECASE,
+)
+_STATUTE_MENTIONS = (
+    (re.compile(r"c[oó]digo\s+procesal\s+civil", re.IGNORECASE), "CODIGO_PROCESAL_CIVIL"),
+    (re.compile(r"c[oó]digo\s+civil", re.IGNORECASE), "CODIGO_CIVIL_1984"),
+    (re.compile(r"c[oó]digo\s+penal", re.IGNORECASE), "CODIGO_PENAL_1991"),
+    (re.compile(r"\bconstituci[oó]n\b", re.IGNORECASE), "CONSTITUCION_1993"),
+)
+
+
+def _detect_statute_mention(query: str) -> Optional[str]:
+    """Return the statute code the question names explicitly, if exactly one is named."""
+    found = []
+    for pattern, code in _STATUTE_MENTIONS:
+        if pattern.search(query):
+            found.append(code)
+            if code == "CODIGO_PROCESAL_CIVIL":
+                break
+    return found[0] if len(found) == 1 else None
 
 
 def _build_prompts(
@@ -364,6 +396,62 @@ class RagService:
         turns = [(log.user_query, log.assistant_response) for log in detail.logs]
         return turns[-HISTORY_TURNS:]
 
+    def _neighbor_articles(self, retrieved: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Add adjacent articles of the top hits (e.g. 943 next to 941) as extra context."""
+        fetch = getattr(self._chunks_repo, "get_neighbor_articles", None)
+        if fetch is None or not retrieved:
+            return []
+        present = {(c.get("statute_code"), c["article_number"]) for c in retrieved}
+        by_statute: Dict[str, List[int]] = {}
+        for chunk in retrieved[:NEIGHBOR_SEEDS]:
+            code = str(chunk.get("statute_code", "CODIGO_CIVIL_1984"))
+            for offset in range(-NEIGHBOR_RADIUS, NEIGHBOR_RADIUS + 1):
+                number = chunk["article_number"] + offset
+                if number > 0 and (code, number) not in present:
+                    by_statute.setdefault(code, []).append(number)
+        neighbors: List[Dict[str, Any]] = []
+        for code, numbers in by_statute.items():
+            try:
+                neighbors.extend(fetch(code, numbers))
+            except Exception as exc:  # neighbors only enrich context
+                logger.warning("Neighbor article fetch skipped: %s", exc)
+        return neighbors
+
+    def _smalltalk_response(
+        self,
+        user: UserProfileResponse,
+        payload: LegalQueryRequest,
+        query_clean: str,
+        t0: float,
+    ) -> LegalQueryResponse:
+        """Answer greetings instantly without retrieval or LLM calls."""
+        self._sessions.ensure_user_ready(user)
+        latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        saved_log = self._sessions.record_interaction(
+            user=user,
+            session_id=payload.session_id,
+            user_query=query_clean,
+            assistant_response=SMALLTALK_RESPONSE,
+            response_latency_ms=latency_ms,
+            prompt_tokens=0,
+            completion_tokens=0,
+            model_used="smalltalk-guardrail",
+            citations=[],
+        )
+        return LegalQueryResponse(
+            session_id=saved_log.session_id,
+            query_log_id=saved_log.id,
+            query=query_clean,
+            answer=SMALLTALK_RESPONSE,
+            grounded=False,
+            out_of_scope=False,
+            contains_synthetic_chunks=False,
+            response_latency_ms=latency_ms,
+            model_used="smalltalk-guardrail",
+            citations=[],
+            retrieved_chunks=[],
+        )
+
     def _expand_safely(self, query: str) -> str:
         """Return expanded search terms, or an empty string when expansion is unavailable."""
         if self._expand_fn is None:
@@ -382,6 +470,8 @@ class RagService:
         """Execute end-to-end hybrid RAG query and persist turn into user history."""
         t0 = time.monotonic()
         query_clean = payload.query.strip()
+        if _SMALLTALK_PATTERN.match(query_clean):
+            return self._smalltalk_response(user, payload, query_clean, t0)
 
         # Verify user persistence readiness before incurring OpenRouter embedding/LLM calls
         self._sessions.ensure_user_ready(user)
@@ -389,31 +479,39 @@ class RagService:
         history = self._load_history(user, payload.session_id)
         # Follow-up questions ("¿y si fue sin culpa?") are retrieved together with the
         # previous question so the statutory context stays on the same subject.
-        search_query = f"{history[-1][0]}\n{query_clean}" if history else query_clean
+        search_query = query_clean
+        expansion_input = (
+            f"Pregunta anterior: {history[-1][0]}\nPregunta actual: {query_clean}"
+            if history
+            else query_clean
+        )
+        statute_filter = (payload.statute_code or "").strip().upper() or (
+            _detect_statute_mention(query_clean) or ""
+        )
 
         query_embedding = self._embed_fn(search_query)
-        fetch_count = payload.top_k if not payload.statute_code else max(payload.top_k * 5, 40)
+        fetch_count = payload.top_k if not statute_filter else max(payload.top_k * 5, 40)
         try:
             retrieved = self._chunks_repo.search_hybrid(
                 query_text=search_query,
                 query_embedding=query_embedding,
                 match_count=fetch_count,
             )
-            expanded_query = self._expand_safely(search_query)
+            expanded_query = self._expand_safely(expansion_input)
             if expanded_query:
                 expanded_hits = self._chunks_repo.search_hybrid(
                     query_text=expanded_query,
-                    query_embedding=self._embed_fn(f"{search_query}\n{expanded_query}"),
+                    query_embedding=self._embed_fn(f"{query_clean}\n{expanded_query}"),
                     match_count=fetch_count,
                 )
                 retrieved = _fuse_rankings([retrieved, expanded_hits], fetch_count)
-            if payload.statute_code:
-                expected_statute = payload.statute_code.strip().upper()
+            if statute_filter:
                 retrieved = [
                     c
                     for c in retrieved
-                    if str(c.get("statute_code", "")).strip().upper() == expected_statute
+                    if str(c.get("statute_code", "")).strip().upper() == statute_filter
                 ][: payload.top_k]
+            retrieved = retrieved + self._neighbor_articles(retrieved)
         except StorageUnavailableError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -436,6 +534,10 @@ class RagService:
             )
         ]
         real_relevant = [c for c in relevant if not c["is_synthetic_template"]]
+        if real_relevant:
+            real_relevant += [
+                c for c in retrieved if c.get("is_neighbor") and not c["is_synthetic_template"]
+            ]
 
         # If the student explicitly named an article whose chunk is synthetic, refuse instead
         # of substituting an unrelated real article promoted by the real-first candidate pool.
