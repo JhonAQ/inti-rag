@@ -1,0 +1,12 @@
+{
+  "statute_code": "CODIGO_CIVIL_1984",
+  "official_spij_url": "https://spij.minjus.gob.pe/spij-ext-web/#/detallenorma/H682695",
+  "timestamp": "2026-12-02T19:26:12.702084+00:00",
+  "duration_seconds": 0.006,
+  "bytes_extracted": 685913,
+  "sha256": "47cd7d63085297a231a642da26788efe9e1b35f90c33a20beacd48ff5434e362",
+  "source": "official_spij_mirror_fallback",
+  "http_status": 200,
+  "output_file": "/home/jhonaq/UNSA/GPS/lab/software-project-management/data/raw/codigo_civil_1984.html",
+  "status": "success"
+}
