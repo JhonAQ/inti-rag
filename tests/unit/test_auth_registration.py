@@ -258,6 +258,35 @@ class TestAuthServiceRegistrationAndDuplicates:
         assert by_email is not None
         assert by_email.id == profile.id
 
+    @pytest.mark.parametrize("privileged_role", ["admin", "docent", " ADMIN ", "faculty"])
+    def test_register_rejects_privileged_roles_403(
+        self, fresh_service: AuthService, privileged_role: str
+    ) -> None:
+        """Verify public self-registration cannot grant privileged roles (Lab 08 DEF-01)."""
+        payload = UserRegisterRequest(
+            email="escalada@unsa.edu.pe",
+            password="SecurePassword2026*",
+            full_name="Intento Escalada",
+            role=privileged_role,
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            fresh_service.register_user(payload)
+        assert exc_info.value.status_code == 403
+        assert fresh_service.get_user_by_email("escalada@unsa.edu.pe") is None
+
+    @pytest.mark.parametrize("allowed_role", ["student", "researcher"])
+    def test_register_accepts_self_service_roles(
+        self, fresh_service: AuthService, allowed_role: str
+    ) -> None:
+        """Verify non-privileged roles remain available through self-registration."""
+        payload = UserRegisterRequest(
+            email=f"{allowed_role}.nuevo@unsa.edu.pe",
+            password="SecurePassword2026*",
+            full_name="Rol Permitido",
+            role=allowed_role,
+        )
+        assert fresh_service.register_user(payload).role == allowed_role
+
     def test_register_duplicate_email_raises_conflict_409(self, fresh_service: AuthService) -> None:
         """Verify registering an already existing email raises HTTP 409 Conflict."""
         payload = UserRegisterRequest(
