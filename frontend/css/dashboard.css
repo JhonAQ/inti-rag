@@ -594,6 +594,16 @@ body {
   vertical-align: baseline;
 }
 
+.citation-unverified {
+  display: inline;
+  font-size: 0.8125rem;
+  font-style: italic;
+  color: var(--color-warning);
+  border-bottom: 1px dashed currentColor;
+  margin: 0 0.15rem;
+  cursor: help;
+}
+
 .citation-inline-btn:hover,
 .citation-inline-btn:focus-visible {
   background-color: var(--color-primary-light);
