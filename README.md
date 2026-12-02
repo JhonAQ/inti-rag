@@ -4,9 +4,9 @@
 > **Docente:** Ing. Diego Iquira Becerra  
 > **Integrantes:**  
 > * Rodrigo Alexander Fernandez Huarca  
-> * Rafael Diego Nina Calizaya  
 > * Jorge Luis Mamani Huarsaya  
-> * Jhonatan David Arias Quispe  
+> * Rafael Diego Nina Calizaya  
+> * Alvaro Raul Quispe Condori  
 > 
 > **Tablero del Proyecto (GitHub Projects):** [Inti - Asistente Jurídico (Kanban & Backlog)](https://github.com/users/jorghee/projects/3)
 
@@ -129,3 +129,29 @@ Para el **Sprint 1** (10 SP), las historias comprometidas se han atomizado en ta
 
 * **Documentación Técnica de la Aplicación:** Consulte [`docs/README.md`](docs/README.md) para la arquitectura de 4 capas, diseño técnico de módulos, modelo de datos relacional y vectorial (`pgvector`), e instrucciones de instalación y configuración.
 * **Guía Operativa para Desarrolladores y Agentes:** Consulte [`AGENTS.md`](AGENTS.md) como contrato maestro y punto de entrada operativo para el desarrollo.
+
+---
+
+## 7. Ejecución Local Reproducible y Control de Calidad
+
+### Requisitos y Arranque Local (`LOCAL_TEST_MODE`)
+Para ejecutar **Inti** localmente de forma determinística (sin depender de cuotas externas de Supabase u OpenRouter durante auditorías QA/JMeter/Selenium):
+
+```powershell
+pip install -e ".[dev]"
+$env:LOCAL_TEST_MODE="true"
+$env:REPORT_CACHE_TTL_SECONDS="30"
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+### Cuentas de Prueba Pre-sembradas (`backend/services/auth_service.py`)
+* **Estudiante (`student` — acceso estándar, HTTP 403 en reportes docentes):**
+  * Correo: `jariasq@unsa.edu.pe` | Contraseña: `Password123*`
+* **Docente Supervisor (`docent` — acceso autorizado a `/api/v1/reports/consolidated`):**
+  * Correo: `docente@unsa.edu.pe` | Contraseña: `Password123*`
+
+### Comandos de Verificación (`Ruff` + `Pytest` + Cobertura)
+```powershell
+python -m ruff check backend/ ingestion/ tests/
+python -m pytest --cov=backend --cov=ingestion --cov-report=term-missing --cov-report=html
+```

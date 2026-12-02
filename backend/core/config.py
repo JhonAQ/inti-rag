@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     RAG_TOP_K: int = 5
     RAG_TEMPERATURE: float = 0.1
 
+    # Local reproducible testing / reporting cache settings
+    LOCAL_TEST_MODE: bool = False
+    REPORT_CACHE_TTL_SECONDS: int = 30
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def assemble_cors_origins(cls, value: Union[str, List[str]]) -> List[str]:
