@@ -28,6 +28,7 @@ import logging
 import re
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -53,7 +54,9 @@ CIVIL_CODE_DIR = "codigo-civil"
 
 EMBEDDINGS_CACHE_FILE = Path("data/processed/peru_law_embeddings_cache.json")
 
-_RE_ARTICLE_LINE = re.compile(r"^Art[ií]culo\s+(\d+(?:-[A-Z])?|[IVXLCDM]+)\s*(\.\-|\.|-)\s*(.*)$")
+_RE_ARTICLE_LINE = re.compile(
+    r"^#*\s*Art[ií]culo\s+(\d+|[IVXLCDM]+)\s*°?\s*(-\s*[A-ZÑ])?\s*(\.\-|\.|-|:|$)\s*(.*)$"
+)
 
 # Book boundaries of the Peruvian Civil Code (Decreto Legislativo 295), by article number.
 CIVIL_CODE_BOOKS: Tuple[Tuple[int, int, str], ...] = (
@@ -70,6 +73,56 @@ CIVIL_CODE_BOOKS: Tuple[Tuple[int, int, str], ...] = (
     (2112, 2122, "Título Final"),
 )
 PRELIMINARY_TITLE = "Título Preliminar"
+
+
+@dataclass(frozen=True)
+class StatuteSpec:
+    """Register folder and database identity of one statute."""
+
+    directory: str
+    code: str
+    norm_name: str
+    official_name: str
+    promulgation_date: str
+    valid_from: str
+    civil_books: bool = False
+
+
+STATUTES: Dict[str, StatuteSpec] = {
+    "civil": StatuteSpec(
+        "codigo-civil",
+        "CODIGO_CIVIL_1984",
+        "Codigo Civil de 1984",
+        "Código Civil Peruano de 1984 (Decreto Legislativo Nº 295)",
+        "1984-07-24",
+        "1984-11-14",
+        civil_books=True,
+    ),
+    "penal": StatuteSpec(
+        "codigo-penal",
+        "CODIGO_PENAL_1991",
+        "Codigo Penal de 1991",
+        "Código Penal (Decreto Legislativo Nº 635)",
+        "1991-04-03",
+        "1991-04-09",
+    ),
+    "constitucion": StatuteSpec(
+        "constitucion",
+        "CONSTITUCION_1993",
+        "Constitucion Politica del Peru de 1993",
+        "Constitución Política del Perú de 1993",
+        "1993-12-29",
+        "1993-12-31",
+    ),
+    "procesal-civil": StatuteSpec(
+        "codigo-procesal-civil",
+        "CODIGO_PROCESAL_CIVIL",
+        "Codigo Procesal Civil",
+        "Código Procesal Civil (TUO, Resolución Ministerial Nº 010-93-JUS)",
+        "1993-04-22",
+        "1993-07-28",
+    ),
+}
 
 
 def civil_code_hierarchy(article_number: int, is_preliminary: bool) -> str:
@@ -107,16 +160,17 @@ def parse_provision_file(text: str) -> Tuple[str, str, str]:
         if match:
             sumilla = " ".join(part.strip() for part in lines[:idx] if part.strip())
             rest = [part.strip() for part in lines[idx + 1 :]]
-            first = match.group(3).strip()
+            number_raw = match.group(1) + (match.group(2) or "").replace(" ", "")
+            first = match.group(4).strip()
             # Amended provisions carry the sumilla inline: "Articulo 3.- Capacidad juridica".
             looks_like_heading = (
                 first and not first.endswith((".", ":", ";")) and len(first.split()) <= 15
             )
-            if not sumilla and rest and (match.group(2) != ".-" or looks_like_heading):
+            if not sumilla and rest and (match.group(3) != ".-" or looks_like_heading):
                 sumilla, first = first, ""
             body_lines = [first] + rest
             body = "\n".join(part for part in body_lines if part)
-            return sumilla, match.group(1), body
+            return sumilla, number_raw, body
     raise ValueError("Provision file without 'Articulo N.-' marker")
 
 
@@ -124,7 +178,7 @@ def _sort_key(path: Path) -> Tuple[int, int, str]:
     name = path.stem
     if name.startswith("tp-"):
         return (0, int(name[3:]), "")
-    match = re.match(r"art-(\d+)(?:-([a-z]))?$", name)
+    match = re.match(r"art-(\d+)(?:-([a-z]+))?$", name)
     if not match:
         return (2, 0, name)
     return (1, int(match.group(1)), match.group(2) or "")
@@ -140,14 +194,19 @@ def iter_provision_files(statute_dir: Path) -> Iterable[Path]:
     return sorted(files, key=_sort_key)
 
 
-def build_chunks(statute_dir: Path) -> List[LegalChunk]:
+def build_chunks(statute_dir: Path, spec: Optional[StatuteSpec] = None) -> List[LegalChunk]:
     """Convert every provision of the register into LegalChunk instances."""
+    spec = spec or STATUTES["civil"]
     chunks: List[LegalChunk] = []
     for path in iter_provision_files(statute_dir):
         sumilla, number_raw, body = parse_provision_file(path.read_text(encoding="utf-8"))
         is_preliminary = path.name.startswith("tp-")
         article_number = _extract_article_number(number_raw)
-        hierarchy = civil_code_hierarchy(article_number, is_preliminary)
+        hierarchy = (
+            civil_code_hierarchy(article_number, is_preliminary)
+            if spec.civil_books
+            else (PRELIMINARY_TITLE if is_preliminary else "")
+        )
         # The sumilla joins the hierarchy so the generated tsv_content indexes it lexically.
         if sumilla:
             hierarchy = f"{hierarchy} > {sumilla}" if hierarchy else sumilla
@@ -160,19 +219,19 @@ def build_chunks(statute_dir: Path) -> List[LegalChunk]:
         for sub_index, content in enumerate(parts):
             chunks.append(
                 LegalChunk(
-                    statute_code=STATUTE_CODE,
+                    statute_code=spec.code,
                     statutory_hierarchy=hierarchy,
                     article_number=article_number,
                     article_number_raw=number_raw,
                     raw_content=content,
                     official_spij_url=SPIJ_BASE_URL,
-                    composite_text=build_composite_text(NORM_NAME, hierarchy, label, content),
+                    composite_text=build_composite_text(spec.norm_name, hierarchy, label, content),
                     sub_chunk_index=sub_index,
                     total_words=len(content.split()),
                     metadata={
                         "sumilla": sumilla,
                         "source": "lexifina/peru-law (Congreso de la Republica)",
-                        "source_file": f"{CIVIL_CODE_DIR}/{path.name}",
+                        "source_file": f"{spec.directory}/{path.name}",
                         "is_preliminary_title": is_preliminary,
                         "is_synthetic_template": False,
                     },
@@ -259,7 +318,7 @@ class SupabaseCorpusWriter:
             "Content-Type": "application/json",
         }
 
-    def upsert(self, chunks: List[LegalChunk], embeddings: List[List[float]], batch: int = 100):
+    def upsert(self, chunks: List[LegalChunk], embeddings: List[List[float]], batch: int = 25):
         """Merge chunks on (statute_code, article_number_raw, sub_chunk_index).
 
         The primary key is omitted so existing rows keep their UUID and the
@@ -291,6 +350,24 @@ class SupabaseCorpusWriter:
                 resp = client.post(url, headers=headers, json=records[start : start + batch])
                 resp.raise_for_status()
                 logger.info("Upserted %d / %d", min(start + batch, len(records)), len(records))
+
+    def ensure_statute(self, spec: StatuteSpec) -> None:
+        """Register the statute in legal_statutes (required by the legal_chunks foreign key)."""
+        with httpx.Client(timeout=30.0) as client:
+            resp = client.post(
+                f"{self.base_url}/rest/v1/legal_statutes?on_conflict=code",
+                headers={**self.headers, "Prefer": "resolution=merge-duplicates,return=minimal"},
+                json=[
+                    {
+                        "code": spec.code,
+                        "official_name": spec.official_name,
+                        "promulgation_date": spec.promulgation_date,
+                        "valid_from": spec.valid_from,
+                        "official_source_url": "https://spij.minjus.gob.pe",
+                    }
+                ],
+            )
+            resp.raise_for_status()
 
     def prune_stale(self, chunks: List[LegalChunk], statute_code: str = STATUTE_CODE) -> int:
         """Delete rows of the statute whose key is not part of the freshly loaded corpus."""
@@ -332,27 +409,34 @@ class SupabaseCorpusWriter:
 
 
 def main() -> None:
-    """CLI entrypoint for loading the Civil Code from the peru-law register."""
+    """CLI entrypoint for loading statutes from the peru-law register."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    parser = argparse.ArgumentParser(description="Load the Civil Code from lexifina/peru-law.")
+    parser = argparse.ArgumentParser(description="Load statutes from lexifina/peru-law.")
     parser.add_argument("--repo", type=Path, default=Path("data/raw/peru-law"))
+    parser.add_argument(
+        "--statute",
+        action="append",
+        choices=sorted(STATUTES),
+        help="Statute to load (repeatable). Defaults to civil.",
+    )
     parser.add_argument("--remote", action="store_true", help="Upsert into Supabase.")
     parser.add_argument("--no-prune", action="store_true", help="Keep rows absent from corpus.")
     args = parser.parse_args()
 
     repo = ensure_repository(args.repo)
-    chunks = build_chunks(repo / CIVIL_CODE_DIR)
-    articles = {c.article_number_raw for c in chunks}
-    logger.info("Built %d chunks from %d provisions", len(chunks), len(articles))
-
-    if not args.remote:
-        return
-
-    embeddings = generate_embeddings_strict([c.composite_text for c in chunks])
-    writer = SupabaseCorpusWriter()
-    writer.upsert(chunks, embeddings)
-    if not args.no_prune:
-        writer.prune_stale(chunks)
+    for key in args.statute or ["civil"]:
+        spec = STATUTES[key]
+        chunks = build_chunks(repo / spec.directory, spec)
+        articles = {c.article_number_raw for c in chunks}
+        logger.info("%s: %d chunks from %d provisions", spec.code, len(chunks), len(articles))
+        if not args.remote:
+            continue
+        embeddings = generate_embeddings_strict([c.composite_text for c in chunks])
+        writer = SupabaseCorpusWriter()
+        writer.ensure_statute(spec)
+        writer.upsert(chunks, embeddings)
+        if not args.no_prune:
+            writer.prune_stale(chunks, spec.code)
 
 
 if __name__ == "__main__":

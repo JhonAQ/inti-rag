@@ -439,7 +439,8 @@ function exportActiveSessionMarkdown() {
       lines.push('### Citas verificadas');
       for (const cit of turn.citations) {
         const art = cit.article_number_raw || cit.article_number;
-        lines.push(`- Art. ${art} (${cit.statutory_hierarchy || 'Norma'})`);
+        const url = cit.official_spij_url ? ` - ${cit.official_spij_url}` : '';
+        lines.push(`- Art. ${art} (${cit.statutory_hierarchy || 'Norma'})${url}`);
       }
       lines.push('');
     }
