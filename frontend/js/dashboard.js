@@ -9,6 +9,13 @@ import { AuthSession } from './auth-session.js';
 import { renderAnswerWithCitations, renderInspectorCitation } from './citation-renderer.js';
 import { Icons } from './icons.js';
 
+const STATUTE_LABELS = {
+  CODIGO_CIVIL_1984: 'Código Civil',
+  CODIGO_PENAL_1991: 'Código Penal',
+  CONSTITUCION_1993: 'Constitución',
+  CODIGO_PROCESAL_CIVIL: 'Código Procesal Civil',
+};
+
 const MOBILE_BREAKPOINT = 1024;
 
 const state = {
@@ -271,7 +278,7 @@ function renderThread() {
         pill.type = 'button';
         pill.className = 'citation-inline-btn';
         const artLabel = cit.article_number_raw || cit.article_number;
-        pill.textContent = `Art. ${artLabel}`;
+        pill.textContent = `${STATUTE_LABELS[cit.statute_code] || 'Código Civil'}, Art. ${artLabel}`;
         pill.addEventListener('click', () => openCitationInspector(cit));
         citBar.appendChild(pill);
       }
@@ -284,10 +291,14 @@ function renderThread() {
     meta.className = 'turn-meta';
 
     const badge = document.createElement('span');
-    const isRefusal =
-      turn.model_used === 'refusal-guardrail' || turn.model_used === 'synthetic-template-guardrail';
-    badge.className = isRefusal ? 'meta-pill-refusal' : 'meta-pill-grounded';
-    badge.textContent = isRefusal ? 'Sin respaldo suficiente' : 'Fundamentado en corpus';
+    const isSmalltalk = turn.model_used === 'smalltalk-guardrail';
+    const isGrounded = !isSmalltalk && Boolean(turn.citations && turn.citations.length);
+    badge.className = isGrounded ? 'meta-pill-grounded' : 'meta-pill-refusal';
+    badge.textContent = isSmalltalk
+      ? 'Sin consulta jurídica'
+      : isGrounded
+        ? 'Fundamentado en corpus'
+        : 'Sin respaldo suficiente';
     meta.appendChild(badge);
 
     const modelSpan = document.createElement('span');

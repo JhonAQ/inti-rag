@@ -22,6 +22,7 @@ class CitationItemResponse(BaseModel):
 
     id: str = Field(..., description="Unique citation reference identifier.")
     chunk_id: str = Field(..., description="Referenced legal_chunks UUID.")
+    statute_code: Optional[str] = Field(default=None, description="Statute identifier.")
     article_number: Optional[int] = Field(default=None, description="Numeric article identifier.")
     article_number_raw: Optional[str] = Field(
         default=None, description="Canonical article label (e.g. '1529', 'I')."

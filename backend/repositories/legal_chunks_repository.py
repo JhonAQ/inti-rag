@@ -63,6 +63,43 @@ class SupabaseLegalChunksRepository(LegalChunksRepository):
             )
         return normalized
 
+    def get_neighbor_articles(
+        self, statute_code: str, article_numbers: List[int]
+    ) -> List[Dict[str, Any]]:
+        """Fetch primary chunks of the given article numbers within one statute."""
+        if not article_numbers:
+            return []
+        rows = self._client.request(
+            "GET",
+            "/rest/v1/legal_chunks",
+            params={
+                "select": "id,statute_code,statutory_hierarchy,article_number,article_number_raw,"
+                "raw_content,official_spij_url,metadata",
+                "statute_code": f"eq.{statute_code}",
+                "article_number": f"in.({','.join(str(n) for n in sorted(set(article_numbers)))})",
+                "sub_chunk_index": "eq.0",
+            },
+        )
+        result: List[Dict[str, Any]] = []
+        for row in rows or []:
+            metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            result.append(
+                {
+                    "chunk_id": str(row["id"]),
+                    "statute_code": row.get("statute_code", statute_code),
+                    "statutory_hierarchy": row.get("statutory_hierarchy", ""),
+                    "article_number": int(row.get("article_number", 0)),
+                    "article_number_raw": str(row.get("article_number_raw", "")),
+                    "raw_content": row.get("raw_content", ""),
+                    "official_spij_url": row.get("official_spij_url") or "",
+                    "semantic_similarity": 0.0,
+                    "combined_score": 0.0,
+                    "is_synthetic_template": bool(metadata.get("is_synthetic_template", False)),
+                    "is_neighbor": True,
+                }
+            )
+        return result
+
 
 _LOCAL_SEED_ARTICLES: List[Dict[str, Any]] = [
     {
@@ -154,11 +191,41 @@ _LOCAL_SEED_ARTICLES: List[Dict[str, Any]] = [
 
 
 _SPANISH_STOPWORDS = {
-    "para", "como", "cual", "cuales", "sobre", "segun", "entre", "esta",
-    "este", "esto", "estan", "cuando", "donde", "quien", "todo", "toda",
-    "todos", "todas", "otro", "otra", "algo", "nada", "solo", "mas",
-    "pero", "porque", "aunque", "tiene", "tienen", "establece", "obligado",
-    "peruano", "peruana", "codigo", "articulo",
+    "para",
+    "como",
+    "cual",
+    "cuales",
+    "sobre",
+    "segun",
+    "entre",
+    "esta",
+    "este",
+    "esto",
+    "estan",
+    "cuando",
+    "donde",
+    "quien",
+    "todo",
+    "toda",
+    "todos",
+    "todas",
+    "otro",
+    "otra",
+    "algo",
+    "nada",
+    "solo",
+    "mas",
+    "pero",
+    "porque",
+    "aunque",
+    "tiene",
+    "tienen",
+    "establece",
+    "obligado",
+    "peruano",
+    "peruana",
+    "codigo",
+    "articulo",
 }
 
 
