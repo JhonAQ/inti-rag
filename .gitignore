@@ -52,3 +52,6 @@ Thumbs.db
 
 # Data snapshots (large raw files)
 data/
+
+# Local AI agent working files (plans, reviews, handoffs)
+.agents/plans/
