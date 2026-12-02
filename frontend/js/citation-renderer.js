@@ -4,7 +4,9 @@
  */
 
 const INLINE_TOKEN_REGEX =
-  /(\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*(?:[0-9]+[A-Za-z]?|[IVXLCDM]+)(?:[^\]]*)\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/gi;
+  /(\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*(?:[0-9]+(?:-?[A-Za-z])?|[IVXLCDM]+)(?:[^\]]*)\]|\[sin verificación directa en el corpus disponible\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/gi;
+
+const UNVERIFIED_MARKER = '[sin verificación directa en el corpus disponible]';
 
 function buildCitationMap(citations) {
   const map = new Map();
@@ -26,7 +28,7 @@ function appendInlineNodes(parent, text, citationMap, onSelectCitation) {
     if (!part) continue;
 
     const citMatch = part.match(
-      /^\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*([0-9]+[A-Za-z]?|[IVXLCDM]+)(?:[^\]]*)\]$/i
+      /^\[(?:Código Civil|Código Procesal Civil),\s*Art\.\s*([0-9]+(?:-?[A-Za-z])?|[IVXLCDM]+)(?:[^\]]*)\]$/i
     );
     if (citMatch) {
       const token = citMatch[1].toUpperCase();
@@ -41,6 +43,15 @@ function appendInlineNodes(parent, text, citationMap, onSelectCitation) {
         parent.appendChild(btn);
         continue;
       }
+    }
+
+    if (part.toLowerCase() === UNVERIFIED_MARKER) {
+      const badge = document.createElement('span');
+      badge.className = 'citation-unverified';
+      badge.textContent = part;
+      badge.title = 'Afirmación sin respaldo en los artículos recuperados del corpus indexado';
+      parent.appendChild(badge);
+      continue;
     }
 
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {

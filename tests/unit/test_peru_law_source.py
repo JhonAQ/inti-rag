@@ -99,3 +99,129 @@ def test_chunker_recognizes_hyphen_suffixed_articles():
 def test_citation_pattern_captures_hyphen_suffix():
     match = _CITATION_PATTERN.search("Rigen esos principios [Código Civil, Art. 233-A].")
     assert match and match.group(1) == "233-A"
+
+
+# ---------------------------------------------------------------------------
+# Network components exercised through httpx.MockTransport
+# ---------------------------------------------------------------------------
+
+import json  # noqa: E402
+
+import httpx  # noqa: E402
+
+from ingestion import peru_law_source  # noqa: E402
+
+
+def _patch_client(monkeypatch, handler):
+    real_client = httpx.Client
+
+    def factory(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(peru_law_source.httpx, "Client", factory)
+
+
+def _configure_real_keys(monkeypatch):
+    s = peru_law_source.settings
+    monkeypatch.setattr(s, "OPENROUTER_API_KEY", "sk-or-v1-test")
+    monkeypatch.setattr(s, "EMBEDDING_MODEL", "text-embedding-3-small")
+    monkeypatch.setattr(s, "EMBEDDING_DIMENSION", 3)
+
+
+def test_generate_embeddings_strict_uses_cache_and_batches(monkeypatch, tmp_path):
+    _configure_real_keys(monkeypatch)
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        assert body["model"] == "openai/text-embedding-3-small"
+        data = [{"index": i, "embedding": [float(i), 0.0, 1.0]} for i in range(len(body["input"]))]
+        return httpx.Response(200, json={"data": data})
+
+    _patch_client(monkeypatch, handler)
+    cache = tmp_path / "cache.json"
+
+    first = peru_law_source.generate_embeddings_strict(
+        ["a", "b", "a"], batch_size=1, cache_file=cache
+    )
+    assert len(first) == 3 and first[0] == first[2]
+    assert len(calls) == 2
+
+    second = peru_law_source.generate_embeddings_strict(["b", "a"], cache_file=cache)
+    assert second == [first[1], first[0]]
+    assert len(calls) == 2
+
+
+def test_generate_embeddings_strict_rejects_dummy_key(monkeypatch, tmp_path):
+    monkeypatch.setattr(peru_law_source.settings, "OPENROUTER_API_KEY", "sk-or-dummy")
+    with pytest.raises(RuntimeError):
+        peru_law_source.generate_embeddings_strict(["a"], cache_file=tmp_path / "c.json")
+
+
+def test_generate_embeddings_strict_fails_loudly(monkeypatch, tmp_path):
+    _configure_real_keys(monkeypatch)
+    monkeypatch.setattr(peru_law_source.time, "sleep", lambda _s: None)
+    _patch_client(monkeypatch, lambda request: httpx.Response(500, json={}))
+    with pytest.raises(RuntimeError, match="Embedding batch failed"):
+        peru_law_source.generate_embeddings_strict(["a"], cache_file=tmp_path / "c.json")
+
+
+def test_generate_embeddings_strict_validates_dimension(monkeypatch, tmp_path):
+    _configure_real_keys(monkeypatch)
+    monkeypatch.setattr(peru_law_source.time, "sleep", lambda _s: None)
+    bad = {"data": [{"index": 0, "embedding": [1.0]}]}
+    _patch_client(monkeypatch, lambda request: httpx.Response(200, json=bad))
+    with pytest.raises(RuntimeError):
+        peru_law_source.generate_embeddings_strict(["a"], cache_file=tmp_path / "c.json")
+
+
+def test_writer_requires_real_credentials():
+    with pytest.raises(RuntimeError):
+        peru_law_source.SupabaseCorpusWriter("https://xyzcompany.supabase.co", "key")
+
+
+def test_writer_upsert_omits_primary_key_and_prunes_stale(monkeypatch, tmp_path):
+    (tmp_path / "art-0001.md").write_text("Sumilla\nArtículo 1.- Texto uno.", encoding="utf-8")
+    chunks = build_chunks(tmp_path)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.method == "POST":
+            records = json.loads(request.content)
+            assert "id" not in records[0]
+            assert (
+                request.url.params["on_conflict"]
+                == "statute_code,article_number_raw,sub_chunk_index"
+            )
+            return httpx.Response(201)
+        if request.method == "GET":
+            rows = [
+                {"id": "keep", "article_number_raw": "1", "sub_chunk_index": 0},
+                {"id": "stale", "article_number_raw": "2119", "sub_chunk_index": 0},
+            ]
+            return httpx.Response(200, json=rows)
+        assert request.method == "DELETE"
+        assert request.url.params["id"] == "in.(stale)"
+        return httpx.Response(204)
+
+    _patch_client(monkeypatch, handler)
+    writer = peru_law_source.SupabaseCorpusWriter("https://real.supabase.co", "service-key")
+    writer.upsert(chunks, [[0.1, 0.2, 0.3]])
+    assert writer.prune_stale(chunks) == 1
+    assert [r.method for r in requests] == ["POST", "GET", "DELETE"]
+
+
+def test_ensure_repository_skips_clone_when_present(tmp_path):
+    (tmp_path / "codigo-civil").mkdir()
+    assert peru_law_source.ensure_repository(tmp_path) == tmp_path
+
+
+def test_main_dry_run_builds_without_network(monkeypatch, tmp_path):
+    statute = tmp_path / "codigo-civil"
+    statute.mkdir()
+    (statute / "art-0001.md").write_text("Sumilla\nArtículo 1.- Texto.", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["peru_law_source", "--repo", str(tmp_path)])
+    peru_law_source.main()
